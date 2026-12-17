@@ -7,6 +7,8 @@ from typing import TYPE_CHECKING
 from PySide6.QtGui import QAction, QActionGroup, QIcon
 from PySide6.QtWidgets import QMenu, QSystemTrayIcon
 
+from .agy_integration import is_agy_hook_installed
+
 if TYPE_CHECKING:
     from .pet_window import DesktopPetWindow
 
@@ -21,7 +23,7 @@ SCALE_PRESETS = [
 
 
 def build_pet_menu(window: "DesktopPetWindow", parent=None) -> QMenu:
-    """Build a fresh context/tray menu reflecting current pet state."""
+    """Build a fresh context/tray menu reflecting current pet and Antigravity task state."""
     menu = QMenu(parent)
 
     # Header (disabled info item)
@@ -66,15 +68,40 @@ def build_pet_menu(window: "DesktopPetWindow", parent=None) -> QMenu:
     lock_act.triggered.connect(window.toggle_lock_action)
     actions_menu.addAction(lock_act)
 
-    # --- Parallel Tasks Workload Submenu ---
+    # --- Antigravity & Parallel Tasks Submenu ---
     task_specs = window.pack.task_actions()
     if task_specs:
-        task_menu = menu.addMenu("⚡ 并行任务状态")
+        task_menu = menu.addMenu("⚡ Antigravity / 并行任务")
         cur_tasks = window.fsm.active_tasks
-        status_label = f"当前并行任务：{cur_tasks} 个" if cur_tasks > 0 else "当前状态：空闲（日常行为）"
-        t_status = QAction(status_label, task_menu)
-        t_status.setEnabled(False)
-        task_menu.addAction(t_status)
+        agy_installed = is_agy_hook_installed()
+        agy_snap = window.task_bridge.latest_agy_snapshot
+
+        hook_badge = "🟢 Antigravity Hooks 已接入" if agy_installed else "⚪ 未接入 Antigravity Hooks"
+        hook_status = QAction(hook_badge, task_menu)
+        hook_status.setEnabled(False)
+        task_menu.addAction(hook_status)
+
+        if agy_snap.active_sessions:
+            for line in agy_snap.tooltip_lines()[1:]:
+                sess_act = QAction(line.strip(), task_menu)
+                sess_act.setEnabled(False)
+                task_menu.addAction(sess_act)
+
+        hook_btn_label = "🧹 卸载 Antigravity Hooks" if agy_installed else "🔌 一键接入 Antigravity (安装 Hooks)"
+        hook_btn = QAction(hook_btn_label, task_menu)
+        hook_btn.triggered.connect(window.install_or_uninstall_agy_hook)
+        task_menu.addAction(hook_btn)
+
+        agy_sync_act = QAction("🔄 自动同步 Antigravity 任务", task_menu, checkable=True)
+        agy_sync_act.setChecked(window.settings.agy_sync_enabled)
+        agy_sync_act.triggered.connect(window.toggle_agy_sync)
+        task_menu.addAction(agy_sync_act)
+
+        hud_act = QAction("📊 显示任务进度浮标 (HUD)", task_menu, checkable=True)
+        hud_act.setChecked(window.settings.show_task_hud)
+        hud_act.triggered.connect(window.toggle_task_hud)
+        task_menu.addAction(hud_act)
+
         task_menu.addSeparator()
 
         task_group = QActionGroup(task_menu)
@@ -246,12 +273,15 @@ class PetTrayManager:
         self.tray.setIcon(QIcon(pixmap))
 
     def refresh_tooltip(self, status_text: str | None = None) -> None:
-        tip = f"Konata Desktop Pet — {self.window.pack.name}"
-        if self.window.fsm.active_tasks > 0:
-            tip += f"\n⚡ 并行任务：{self.window.fsm.active_tasks} 个"
+        lines = [f"Konata Desktop Pet — {self.window.pack.name}"]
+        agy_snap = self.window.task_bridge.latest_agy_snapshot
+        if agy_snap.active_count > 0:
+            lines.extend(agy_snap.tooltip_lines())
+        elif self.window.fsm.active_tasks > 0:
+            lines.append(f"⚡ 并行任务：{self.window.fsm.active_tasks} 个")
         if status_text and status_text != "未开启":
-            tip += f"\n🍅 番茄钟：{status_text}"
-        self.tray.setToolTip(tip)
+            lines.append(f"🍅 番茄钟：{status_text}")
+        self.tray.setToolTip("\n".join(lines))
 
     def notify(self, title: str, message: str) -> None:
         if QSystemTrayIcon.supportsMessages():

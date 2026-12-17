@@ -36,9 +36,13 @@
   - **左键单击**：触发专属 **摸头害羞反应 (`pet`)**（打瞌睡时会被叫醒，任务中则弹出进度吐槽）；
   - **左键拖拽**：平滑吸附至后衣领锚点晃动；拖到屏幕左右边缘松手会自动**抓住边框爬墙**，在空中松手则带惯性抛投、边缘轻弹与重力落回任务栏；
   - **左键双击**：快速轮换趣味动作。
-- **⚡ 并行任务状态可视化（0 / 1 / 2 / 3+）**：
-  - 右键菜单 **⚡ 并行任务状态** 可随时手动切换或 `+1 / -1`；
-  - 内置 **本地 HTTP 接口**（默认 `http://127.0.0.1:17823/tasks`）与 **JSON 文件监听**（`~/.konata_desktop_pet/tasks.json`），可轻松接入 `agy` 后台任务、构建脚本或任意自动化工具实时驱动泉此方切换单开/双开/三开状态！
+- **🤖 原生接入 Antigravity (AGY) 实时任务进程展示**：
+  - 支持通过 Antigravity 官方生命周期钩子（`~/.gemini/config/hooks.json` 中的 `PreInvocation` / `PostToolUse` / `Stop`）自动追踪正在运行的 AGY 并行会话数与当前操作阶段（思考规划、阅读代码、编写修改、运行命令、检索网页、调度子代理、等待回复、工具报错）；
+  - 根据实时并行会话数自动切换 **0 空闲 / 1 单任务 (`task_1`) / 2 双任务 (`task_2`) / 3+ 三开满载 (`task_3`)**，并搭配可开关的 **悬浮进度浮标 (HUD)**、托盘多会话详情与大活完成提示；
+  - 钩子以独立键 `"konata-pet"` 合并写入，安装前自动备份，**可与 CrossPet 等其他钩子和平共存、互不干扰**。
+- **⚡ 通用并行任务接口（0 / 1 / 2 / 3+）**：
+  - 右键菜单 **⚡ Antigravity / 并行任务** 支持一键安装/卸载 AGY 钩子、查看实时会话列表及手动切换 `0/1/2/3+`；
+  - 同时保留 **本地 HTTP 接口**（默认 `http://127.0.0.1:17823/tasks`）与 **JSON 文件监听**（`~/.konata_desktop_pet/tasks.json`），兼容任意自定义脚本。
 - **实用桌面小助手**：
   - 系统托盘与右键菜单：切换/锁定动作、缩放比例（50%–200%）、置顶/隐藏、开关重力与自主行为；
   - **🍅 番茄钟与💧久坐/喝水提醒**：自定义专注与休息时长，到点触发气泡和系统通知；
@@ -74,7 +78,35 @@ python run.py --scale 1.2
 
 ---
 
-## ⚡ 联动后台任务状态（HTTP / JSON 文件）
+## 🤖 接入 Antigravity (AGY) 实时任务进程展示
+
+参考 Antigravity 官方生命周期 Hooks 机制，本项目内置纯标准库轻量钩子 [agy_hook.py](src/konata_pet/agy_hook.py)（不依赖 PySide6、毫秒级返回 `{}`、不记录对话与代码内容、不挂 `PreToolUse` 权限门禁）。
+
+### 一键安装与卸载
+
+在桌宠右键菜单点击 **⚡ Antigravity / 并行任务 → 🔌 一键接入 Antigravity (安装 Hooks)**，或直接运行命令行：
+
+```powershell
+# 一键合并安装到 ~/.gemini/config/hooks.json（自动备份，保留原有 crosspet 等钩子）
+python run.py --install-agy-hook
+
+# 查看接入状态与当前活跃会话
+python run.py --agy-status
+
+# 随时安全卸载（仅移除 konata-pet 键，不影响其他钩子）
+python run.py --uninstall-agy-hook
+```
+
+接入后，每当 Antigravity 开始运行会话、调用工具或完成任务时：
+- **1 个活跃会话** → 自动切换至 `task_1`（红蓝 Switch）+ 悬浮 HUD 进度浮标（如 `⚡ AGY · desktoppet · 编写修改代码 · 5步`）
+- **2 个并行会话** → 自动切换至 `task_2`（电脑桌 + Switch 双开）
+- **3 个及以上并行会话** → 自动切换至 `task_3`（三开设备 12 帧宽幅满载）
+- **工具报错 / 等待回复 / 大活完成** → 弹出专属吐槽或完成庆祝气泡
+- **所有会话结束** → 自动回到日常待机、散步、摸鱼状态
+
+---
+
+## ⚡ 联动其他脚本（HTTP / JSON 文件）
 
 桌宠启动后会自动监听以下两种外部触发方式（均无需额外依赖）：
 
@@ -131,7 +163,10 @@ konata-desktop-pet/
 ├── src/konata_pet/
 │   ├── character_pack.py           # 角色包自动发现、自适应缩放与缓存
 │   ├── state_machine.py            # 自主行为、摸头、爬墙、靠边偷玩与任务状态机
-│   ├── task_monitor.py             # tasks.json 监听与本地 HTTP 任务状态桥
+│   ├── agy_hook.py                 # 轻量级 Antigravity 生命周期钩子脚本（纯标准库）
+│   ├── agy_integration.py          # hooks.json 安全合并安装与活跃会话解析
+│   ├── task_monitor.py             # AGY 会话监听、tasks.json 与本地 HTTP 桥
+│   ├── task_hud.py                 # 悬浮任务进度浮标 (HUD)
 │   ├── physics.py                  # 拖拽抛投速度、重力与边缘反弹
 │   ├── pet_window.py               # 无边框透明桌宠主窗口
 │   ├── bubble.py                   # 动漫风悬浮台词气泡

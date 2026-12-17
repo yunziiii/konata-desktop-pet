@@ -9,6 +9,12 @@ from PySide6.QtCore import QPointF, QRect, Qt, QTimer, QUrl
 from PySide6.QtGui import QDesktopServices, QGuiApplication, QMouseEvent, QPainter, QPixmap
 from PySide6.QtWidgets import QApplication, QWidget
 
+from .agy_integration import (
+    AgySnapshot,
+    install_agy_hook,
+    is_agy_hook_installed,
+    uninstall_agy_hook,
+)
 from .bubble import SpeechBubbleWidget
 from .character_pack import (
     CharacterPack,
@@ -21,15 +27,17 @@ from .physics import PetPhysics, ScreenBounds
 from .pomodoro import create_pomodoro_controller
 from .settings_dialog import SettingsDialog
 from .state_machine import BehaviorStateMachine, StateTransition
+from .task_hud import TaskHudWidget
 from .task_monitor import create_task_status_bridge
 from .tray_menu import PetTrayManager, build_pet_menu
 
 
 class DesktopPetWindow(QWidget):
-    """Frameless, per-pixel translucent desktop pet with smooth animations, edge climb/peek & task states."""
+    """Frameless, per-pixel translucent desktop pet with smooth animations, edge climb/peek & AGY task HUD."""
 
     DRAG_THRESHOLD_PX = 4
     EDGE_GRAB_MARGIN_PX = 20
+    BIG_JOB_TOOLS = 8
     TICK_MS = 16  # ~60 FPS movement & physics loop
 
     def __init__(
@@ -69,9 +77,16 @@ class DesktopPetWindow(QWidget):
         self._drag_start_offset = QPointF()
         self._last_tick_time: float = time.monotonic()
 
-        # Floating speech bubble
+        # AGY live task tracking state
+        self._last_agy_count: int = 0
+        self._last_agy_event_ts: float = 0.0
+
+        # Floating speech bubble & task progress HUD pill
         self.bubble = SpeechBubbleWidget()
         self.bubble.set_always_on_top(settings.always_on_top)
+
+        self.task_hud = TaskHudWidget()
+        self.task_hud.set_always_on_top(settings.always_on_top)
 
         # Pomodoro & stretch reminder controller
         self.pomodoro = create_pomodoro_controller(
@@ -86,14 +101,16 @@ class DesktopPetWindow(QWidget):
         self.pomodoro.break_finished.connect(self._on_pomodoro_break_finished)
         self.pomodoro.stretch_due.connect(self._on_stretch_due)
 
-        # External task status bridge (tasks.json watcher + optional localhost HTTP API)
+        # External task status bridge (Antigravity hook watcher + tasks.json + localhost HTTP API)
         self.task_bridge = create_task_status_bridge(
             default_tasks_file_path(),
+            agy_sync_enabled=enable_task_bridge and settings.agy_sync_enabled,
             http_enabled=enable_task_bridge and settings.task_api_enabled,
             http_port=settings.task_api_port,
             parent=self,
         )
         self.task_bridge.tasks_updated.connect(self._on_external_tasks_updated)
+        self.task_bridge.agy_snapshot_updated.connect(self._on_agy_snapshot_updated)
 
         # Window attributes for true per-pixel alpha transparency
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
@@ -129,7 +146,6 @@ class DesktopPetWindow(QWidget):
     def target_height(self) -> int:
         return max(96, int(round(self.pack.default_size * self.settings.scale)))
 
-    # Keep alias for backwards compatibility
     @property
     def target_size(self) -> int:
         return self.target_height
@@ -171,6 +187,7 @@ class DesktopPetWindow(QWidget):
             flags |= Qt.WindowType.WindowStaysOnTopHint
         self.setWindowFlags(flags)
         self.bubble.set_always_on_top(self.settings.always_on_top)
+        self.task_hud.set_always_on_top(self.settings.always_on_top)
         if show_again:
             self.show()
 
@@ -235,10 +252,25 @@ class DesktopPetWindow(QWidget):
             self._pos_y = ground_y
         self._commit_position()
 
+    def _bubble_anchor_rect(self) -> QRect:
+        """Anchor speech bubble above Task HUD when visible so they never overlap."""
+        pet_rect = self.frameGeometry()
+        if self.task_hud.isVisible():
+            return QRect(
+                pet_rect.left(),
+                pet_rect.top() - self.task_hud.height() - 4,
+                pet_rect.width(),
+                pet_rect.height(),
+            )
+        return pet_rect
+
     def _commit_position(self) -> None:
         self.move(int(round(self._pos_x)), int(round(self._pos_y)))
+        screen_rect = self._current_screen_rect()
+        if self.task_hud.isVisible():
+            self.task_hud.reposition_near(self.frameGeometry(), screen_rect)
         if self.bubble.isVisible():
-            self.bubble.reposition_above(self.frameGeometry(), self._current_screen_rect())
+            self.bubble.reposition_above(self._bubble_anchor_rect(), screen_rect)
 
     def _show_greeting(self) -> None:
         greet = self.pack.pick_event_dialogue("greet")
@@ -310,7 +342,6 @@ class DesktopPetWindow(QWidget):
         if transition.dialogue:
             self.say(transition.dialogue)
 
-        # If finishing a climb while high up on the wall, hop/drop down gently under gravity
         if was_climbing_high:
             hop_vx = -95.0 if self.fsm.facing_right else 95.0
             self.physics.start_fall(self._pos_y, vx=hop_vx, vy=-80.0)
@@ -324,7 +355,6 @@ class DesktopPetWindow(QWidget):
         if not self.isVisible():
             return
 
-        # Smooth collar anchor pull-in during the first ~100ms of dragging
         if self._dragging:
             if self._collar_lerp_t < 1.0:
                 self._collar_lerp_t = min(1.0, self._collar_lerp_t + dt * 10.0)
@@ -342,7 +372,6 @@ class DesktopPetWindow(QWidget):
 
         bounds = self._current_bounds()
 
-        # Gravity fall physics
         if self.physics.is_falling:
             step = self.physics.step(
                 self._pos_x,
@@ -361,7 +390,6 @@ class DesktopPetWindow(QWidget):
                 self._save_position()
             return
 
-        # Climbing vertically along the left or right screen edge
         if self.fsm.is_climbing:
             climb_speed = self.fsm.current_spec.climb_speed * self.settings.walk_speed_multiplier
             direction = -1.0 if self.fsm.climb_up else 1.0
@@ -376,11 +404,9 @@ class DesktopPetWindow(QWidget):
                 self.fsm.climb_up = True
 
             self._pos_y = next_y
-            # Keep tightly anchored to the climbed screen edge
             self._pos_x = float(bounds.right - self.width() + 1) if self.fsm.facing_right else float(bounds.left)
             self._commit_position()
 
-        # Autonomous walking along the taskbar
         elif self.fsm.is_walking:
             speed = self.pack.walk_speed * self.settings.walk_speed_multiplier
             direction = 1.0 if self.fsm.facing_right else -1.0
@@ -404,7 +430,6 @@ class DesktopPetWindow(QWidget):
                 self._pos_y = float(bounds.ground_window_y(self.height(), self.current_baseline_ratio))
             self._commit_position()
 
-        # Autonomous / temporary reaction behavior timer
         near_edge = self._detect_near_edge(bounds)
         transition = self.fsm.tick(dt, near_edge=near_edge)
         if transition is not None:
@@ -461,7 +486,6 @@ class DesktopPetWindow(QWidget):
             ground_y = float(bounds.ground_window_y(self.height(), self.current_baseline_ratio))
             near_edge = self._detect_near_edge(bounds)
 
-            # Grab onto the screen wall and climb if released right against the left/right edge above ground
             if (
                 near_edge in ("left", "right")
                 and "climb" in self.pack.actions
@@ -485,7 +509,6 @@ class DesktopPetWindow(QWidget):
                 self._apply_transition(self.fsm.end_drag(will_fall=False))
                 self._save_position()
         else:
-            # Short click -> head-pat ('pet') or contextual poke reaction
             prev_action = self.fsm.current_action
             transition = self.fsm.on_poke()
             self._apply_transition(transition, reset_frame=(transition.action != prev_action))
@@ -500,7 +523,7 @@ class DesktopPetWindow(QWidget):
             event.accept()
 
     # ------------------------------------------------------------------
-    # Speech Bubble, Tasks & Pomodoro Handlers
+    # Speech Bubble, Task HUD, AGY Live Sync & Pomodoro Handlers
     # ------------------------------------------------------------------
     def say(self, text: str, *, force: bool = False) -> None:
         if not text:
@@ -511,23 +534,122 @@ class DesktopPetWindow(QWidget):
             return
         duration_ms = int(round(self.settings.bubble_duration_sec * 1000))
         self.bubble.show_message(text, duration_ms=duration_ms)
-        self.bubble.reposition_above(self.frameGeometry(), self._current_screen_rect())
+        self.bubble.reposition_above(self._bubble_anchor_rect(), self._current_screen_rect())
+
+    def _refresh_task_hud(self, text: str = "", *, level: int = 0, activity: str = "") -> None:
+        if not self.settings.show_task_hud or not self.isVisible() or level <= 0 or not text:
+            self.task_hud.hide_hud()
+            return
+        self.task_hud.set_status(text, level=level, activity=activity)
+        self.task_hud.reposition_near(self.frameGeometry(), self._current_screen_rect())
+        if self.bubble.isVisible():
+            self.bubble.reposition_above(self._bubble_anchor_rect(), self._current_screen_rect())
 
     def set_active_tasks(self, count: int, label: str = "") -> None:
-        """Set active parallel task count (0=idle, 1=task_1, 2=task_2, 3+=task_3)."""
+        """Manually or externally set active parallel task count (0=idle, 1=task_1, 2=task_2, 3+=task_3)."""
         self.physics.stop()
         clean_count = max(0, int(count))
         self.task_bridge.sync_state(clean_count, label)
         transition = self.fsm.set_active_tasks(clean_count, label)
         if transition is not None:
             self._apply_transition(transition)
+        if clean_count > 0:
+            hud_text = f"⚡ {label}" if label else f"⚡ 并行任务 ×{clean_count}"
+            self._refresh_task_hud(hud_text, level=clean_count)
+        else:
+            self._refresh_task_hud("", level=0)
         self.tray_manager.refresh_tooltip(self.pomodoro.tracker.status_text())
 
     def _on_external_tasks_updated(self, count: int, label: str) -> None:
-        transition = self.fsm.set_active_tasks(count, label)
-        if transition is not None:
-            self._apply_transition(transition)
+        self.set_active_tasks(count, label)
+
+    def _on_agy_snapshot_updated(self, snapshot: AgySnapshot) -> None:
+        """React to live Antigravity lifecycle hook updates (PreInvocation / PostToolUse / Stop)."""
+        count = snapshot.active_count
+        prev_count = self._last_agy_count
+        self._last_agy_count = count
+
+        last_ev = snapshot.last_event or {}
+        ev_ts = float(last_ev.get("ts") or 0.0)
+        is_new_event = ev_ts > self._last_agy_event_ts
+        if is_new_event:
+            self._last_agy_event_ts = ev_ts
+
+        if count > 0:
+            lead = snapshot.active_sessions[0]
+            hud_text = snapshot.summary_hud_text()
+            self.task_bridge.sync_state(count, f"{lead.workspace} · {lead.activity_label}")
+
+            transition = self.fsm.set_active_tasks(count, "")
+            # Suppress default generic task dialogue when we provide a smarter AGY-specific reaction
+            if transition is not None:
+                custom_line = None
+                if prev_count == 0:
+                    custom_line = f"⚡ Antigravity 开工啦！[{lead.workspace}] {lead.activity_label}～"
+                elif count > prev_count:
+                    custom_line = f"⚡ 并行升到 {count} 个任务啦！火力全开～"
+                transition.dialogue = custom_line
+                self._apply_transition(transition)
+
+            self._refresh_task_hud(hud_text, level=count, activity=lead.activity)
+
+            # High-signal event bubbles (errors or waiting for user reply)
+            if is_new_event:
+                ev_activity = str(last_ev.get("activity") or "")
+                if ev_activity == "oops":
+                    self.say("呜哇，刚刚工具执行报错啦！快去瞄一眼～")
+                elif ev_activity == "asking":
+                    self.say("喂喂，Antigravity 在等你回复问题呢～")
+        else:
+            self.task_bridge.sync_state(0, "")
+            self._refresh_task_hud("", level=0)
+            if prev_count > 0:
+                transition = self.fsm.set_active_tasks(0, "")
+                if transition is not None:
+                    if last_ev.get("error"):
+                        transition.dialogue = "任务停下来了，好像遇到报错了哦，快去看看日志～"
+                    elif int(last_ev.get("tool_count") or 0) >= self.BIG_JOB_TOOLS:
+                        steps = int(last_ev.get("tool_count") or 0)
+                        ws = str(last_ev.get("workspace") or "Antigravity")
+                        transition.dialogue = f"大工程搞定啦！[{ws}] 跑了 {steps} 步工具，辛苦咯～"
+                        self.tray_manager.notify("✨ Antigravity 任务完成", transition.dialogue)
+                    self._apply_transition(transition)
+
         self.tray_manager.refresh_tooltip(self.pomodoro.tracker.status_text())
+
+    def install_or_uninstall_agy_hook(self) -> None:
+        """Toggle konata-pet hook installation inside ~/.gemini/config/hooks.json."""
+        try:
+            if is_agy_hook_installed():
+                uninstall_agy_hook()
+                self.say("已安全卸载 konata-pet 的 Antigravity 钩子（不影响 CrossPet 哦）～", force=True)
+            else:
+                install_agy_hook()
+                self.settings.agy_sync_enabled = True
+                self.task_bridge.set_agy_sync_enabled(True)
+                self._save_settings()
+                self.say("已接入 Antigravity Hooks！下次 AGY 干活时我会实时显示进度哦～", force=True)
+        except Exception as exc:
+            self.say(f"操作 hooks.json 失败：{exc}", force=True)
+
+    def toggle_agy_sync(self) -> None:
+        self.settings.agy_sync_enabled = not self.settings.agy_sync_enabled
+        self.task_bridge.set_agy_sync_enabled(self.settings.agy_sync_enabled)
+        if not self.settings.agy_sync_enabled and self._last_agy_count > 0:
+            self._last_agy_count = 0
+            self.set_active_tasks(0)
+        self._save_settings()
+
+    def toggle_task_hud(self) -> None:
+        self.settings.show_task_hud = not self.settings.show_task_hud
+        if not self.settings.show_task_hud:
+            self.task_hud.hide_hud()
+        elif self.fsm.active_tasks > 0:
+            snap = self.task_bridge.latest_agy_snapshot
+            text = snap.summary_hud_text() if snap.active_count > 0 else f"⚡ 并行任务 ×{self.fsm.active_tasks}"
+            act = snap.active_sessions[0].activity if snap.active_sessions else ""
+            self._refresh_task_hud(text, level=self.fsm.active_tasks, activity=act)
+        self._save_settings()
 
     def start_pomodoro(self) -> None:
         self.pomodoro.start()
@@ -569,6 +691,8 @@ class DesktopPetWindow(QWidget):
             prefer_right_edge=self._prefer_right_edge(),
         )
         self.task_bridge.sync_state(self.fsm.active_tasks, self.fsm.active_task_label)
+        if self.fsm.active_tasks == 0:
+            self._refresh_task_hud("", level=0)
         self._apply_transition(transition)
         self.tray_manager.refresh_tooltip(self.pomodoro.tracker.status_text())
 
@@ -665,6 +789,7 @@ class DesktopPetWindow(QWidget):
             self.settings,
             self.packs,
             on_open_characters_dir=self.open_user_characters_dir,
+            on_toggle_agy_hook=self.install_or_uninstall_agy_hook,
             parent=self,
         )
         if dialog.exec():
@@ -685,12 +810,15 @@ class DesktopPetWindow(QWidget):
             stretch_minutes=new_settings.stretch_reminder_min,
         )
         self.task_bridge.reconfigure(
+            agy_sync_enabled=new_settings.agy_sync_enabled,
             http_enabled=new_settings.task_api_enabled,
             http_port=new_settings.task_api_port,
         )
 
         if not new_settings.show_bubbles:
             self.bubble.hide_immediately()
+        if not new_settings.show_task_hud:
+            self.task_hud.hide_hud()
         if new_settings.character_id != old_char and new_settings.character_id in self.packs:
             self.switch_character(new_settings.character_id)
         if abs(new_settings.scale - old_scale) > 1e-3:
@@ -706,10 +834,16 @@ class DesktopPetWindow(QWidget):
     def toggle_visibility(self) -> None:
         if self.isVisible():
             self.bubble.hide_immediately()
+            self.task_hud.hide_hud()
             self.hide()
         else:
             self.show()
             self.raise_()
+            if self.fsm.active_tasks > 0 and self.settings.show_task_hud:
+                snap = self.task_bridge.latest_agy_snapshot
+                text = snap.summary_hud_text() if snap.active_count > 0 else f"⚡ 并行任务 ×{self.fsm.active_tasks}"
+                act = snap.active_sessions[0].activity if snap.active_sessions else ""
+                self._refresh_task_hud(text, level=self.fsm.active_tasks, activity=act)
 
     def _save_position(self) -> None:
         self.settings.last_x = int(round(self._pos_x))
@@ -723,6 +857,7 @@ class DesktopPetWindow(QWidget):
         self._save_position()
         self.task_bridge.stop_http_server()
         self.bubble.hide_immediately()
+        self.task_hud.hide_hud()
         self.tray_manager.tray.hide()
         QApplication.quit()
 
@@ -730,4 +865,5 @@ class DesktopPetWindow(QWidget):
         self._save_position()
         self.task_bridge.stop_http_server()
         self.bubble.hide_immediately()
+        self.task_hud.hide_hud()
         super().closeEvent(event)

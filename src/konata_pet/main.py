@@ -6,6 +6,13 @@ import argparse
 import sys
 from pathlib import Path
 
+from .agy_integration import (
+    default_agy_hooks_path,
+    install_agy_hook,
+    is_agy_hook_installed,
+    read_agy_snapshot,
+    uninstall_agy_hook,
+)
 from .character_pack import builtin_characters_dir, discover_character_packs
 from .config import PetSettings, user_characters_dir
 
@@ -13,7 +20,7 @@ from .config import PetSettings, user_characters_dir
 def build_arg_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="konata-pet",
-        description="Konata Desktop Pet — an extensible PySide6 desktop pet.",
+        description="Konata Desktop Pet — an extensible PySide6 desktop pet with Antigravity task sync.",
     )
     parser.add_argument(
         "--character",
@@ -38,12 +45,52 @@ def build_arg_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="List discovered character packs and exit.",
     )
+    parser.add_argument(
+        "--install-agy-hook",
+        action="store_true",
+        help="Install konata-pet lifecycle hooks into ~/.gemini/config/hooks.json (preserves existing hooks).",
+    )
+    parser.add_argument(
+        "--uninstall-agy-hook",
+        action="store_true",
+        help="Remove konata-pet lifecycle hooks from ~/.gemini/config/hooks.json.",
+    )
+    parser.add_argument(
+        "--agy-status",
+        action="store_true",
+        help="Show Antigravity hook installation status and currently active sessions.",
+    )
     return parser
 
 
 def main(argv: list[str] | None = None) -> int:
     parser = build_arg_parser()
     args = parser.parse_args(argv)
+
+    if args.install_agy_hook:
+        hooks_path, backup = install_agy_hook()
+        print(f"Installed 'konata-pet' hooks into: {hooks_path}")
+        if backup:
+            print(f"Previous hooks.json backed up to: {backup}")
+        return 0
+
+    if args.uninstall_agy_hook:
+        removed = uninstall_agy_hook()
+        if removed:
+            print(f"Removed 'konata-pet' hooks from: {default_agy_hooks_path()}")
+        else:
+            print("No 'konata-pet' hooks found in hooks.json.")
+        return 0
+
+    if args.agy_status:
+        installed = is_agy_hook_installed()
+        snap = read_agy_snapshot()
+        print(f"Antigravity hooks.json: {default_agy_hooks_path()}")
+        print(f"Hook installed: {'yes' if installed else 'no'}")
+        print(f"Active sessions: {snap.active_count}")
+        for line in snap.tooltip_lines():
+            print(line)
+        return 0
 
     search_dirs = [builtin_characters_dir(), user_characters_dir()]
     if args.characters_dir is not None:

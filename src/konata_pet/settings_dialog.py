@@ -21,23 +21,25 @@ from PySide6.QtWidgets import (
     QVBoxLayout,
 )
 
+from .agy_integration import is_agy_hook_installed
 from .character_pack import CharacterPack
 from .config import PetSettings
 
 
 class SettingsDialog(QDialog):
-    """Clean settings window for appearance, behavior, tasks API, and Pomodoro timers."""
+    """Clean settings window for appearance, behavior, Antigravity hooks, and Pomodoro timers."""
 
     def __init__(
         self,
         settings: PetSettings,
         packs: dict[str, CharacterPack],
         on_open_characters_dir: Callable[[], None] | None = None,
+        on_toggle_agy_hook: Callable[[], None] | None = None,
         parent=None,
     ) -> None:
         super().__init__(parent)
         self.setWindowTitle("桌宠偏好设置 — Konata Desktop Pet")
-        self.setMinimumWidth(440)
+        self.setMinimumWidth(460)
         self._packs = packs
         self._result_settings = PetSettings(**settings.__dict__)
 
@@ -83,6 +85,10 @@ class SettingsDialog(QDialog):
         self.show_bubbles_chk.setChecked(settings.show_bubbles)
         app_form.addRow("", self.show_bubbles_chk)
 
+        self.show_hud_chk = QCheckBox("任务进行中显示悬浮进度浮标 (HUD)")
+        self.show_hud_chk.setChecked(settings.show_task_hud)
+        app_form.addRow("", self.show_hud_chk)
+
         self.bubble_dur_spin = QDoubleSpinBox()
         self.bubble_dur_spin.setRange(1.5, 12.0)
         self.bubble_dur_spin.setSingleStep(0.5)
@@ -117,6 +123,42 @@ class SettingsDialog(QDialog):
 
         root.addWidget(behavior_group)
 
+        # --- Antigravity & External Task Bridge Group ---
+        task_group = QGroupBox("Antigravity 任务进程联动")
+        task_form = QFormLayout(task_group)
+
+        self.agy_sync_chk = QCheckBox("自动接收 Antigravity Hooks（实时展示 1/2/3+ 并行会话进度）")
+        self.agy_sync_chk.setChecked(settings.agy_sync_enabled)
+        task_form.addRow("", self.agy_sync_chk)
+
+        if on_toggle_agy_hook is not None:
+            hook_row = QHBoxLayout()
+            installed = is_agy_hook_installed()
+            self._hook_status_label = QLabel("🟢 已接入 hooks.json" if installed else "⚪ 尚未接入 hooks.json")
+            self._hook_btn = QPushButton("卸载 Hooks" if installed else "一键安装 Hooks")
+
+            def _clicked() -> None:
+                on_toggle_agy_hook()
+                now_installed = is_agy_hook_installed()
+                self._hook_status_label.setText("🟢 已接入 hooks.json" if now_installed else "⚪ 尚未接入 hooks.json")
+                self._hook_btn.setText("卸载 Hooks" if now_installed else "一键安装 Hooks")
+
+            self._hook_btn.clicked.connect(_clicked)
+            hook_row.addWidget(self._hook_status_label, stretch=1)
+            hook_row.addWidget(self._hook_btn)
+            task_form.addRow("AGY 钩子状态：", hook_row)
+
+        self.task_api_chk = QCheckBox("开启本地 HTTP 接口（127.0.0.1，兼容其他自定义脚本）")
+        self.task_api_chk.setChecked(settings.task_api_enabled)
+        task_form.addRow("", self.task_api_chk)
+
+        self.task_port_spin = QSpinBox()
+        self.task_port_spin.setRange(1024, 65535)
+        self.task_port_spin.setValue(settings.task_api_port)
+        task_form.addRow("HTTP 监听端口：", self.task_port_spin)
+
+        root.addWidget(task_group)
+
         # --- Pomodoro & Reminder Group ---
         timer_group = QGroupBox("番茄钟与久坐提醒")
         timer_form = QFormLayout(timer_group)
@@ -145,21 +187,6 @@ class SettingsDialog(QDialog):
 
         root.addWidget(timer_group)
 
-        # --- External Task Bridge Group ---
-        task_group = QGroupBox("外部任务状态联动（如 agy / 脚本）")
-        task_form = QFormLayout(task_group)
-
-        self.task_api_chk = QCheckBox("开启本地 HTTP 接口（127.0.0.1，用于同步 1/2/3+ 并行任务状态）")
-        self.task_api_chk.setChecked(settings.task_api_enabled)
-        task_form.addRow("", self.task_api_chk)
-
-        self.task_port_spin = QSpinBox()
-        self.task_port_spin.setRange(1024, 65535)
-        self.task_port_spin.setValue(settings.task_api_port)
-        task_form.addRow("监听端口：", self.task_port_spin)
-
-        root.addWidget(task_group)
-
         # --- Buttons ---
         buttons = QDialogButtonBox(
             QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel
@@ -179,15 +206,17 @@ class SettingsDialog(QDialog):
         s.scale = self.scale_slider.value() / 100.0
         s.always_on_top = self.always_on_top_chk.isChecked()
         s.show_bubbles = self.show_bubbles_chk.isChecked()
+        s.show_task_hud = self.show_hud_chk.isChecked()
         s.bubble_duration_sec = float(self.bubble_dur_spin.value())
         s.auto_behavior = self.auto_behavior_chk.isChecked()
         s.gravity_enabled = self.gravity_chk.isChecked()
         s.walk_speed_multiplier = self.speed_slider.value() / 100.0
+        s.agy_sync_enabled = self.agy_sync_chk.isChecked()
+        s.task_api_enabled = self.task_api_chk.isChecked()
+        s.task_api_port = int(self.task_port_spin.value())
         s.pomodoro_work_min = int(self.work_min_spin.value())
         s.pomodoro_break_min = int(self.break_min_spin.value())
         s.stretch_reminder_enabled = self.stretch_chk.isChecked()
         s.stretch_reminder_min = int(self.stretch_min_spin.value())
-        s.task_api_enabled = self.task_api_chk.isChecked()
-        s.task_api_port = int(self.task_port_spin.value())
         s.clamp()
         return s

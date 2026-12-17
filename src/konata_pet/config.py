@@ -38,12 +38,14 @@ class PetSettings:
     gravity_enabled: bool = True
     auto_behavior: bool = True
     show_bubbles: bool = True
+    show_task_hud: bool = True
     walk_speed_multiplier: float = 1.0
     bubble_duration_sec: float = 4.2
     pomodoro_work_min: int = 25
     pomodoro_break_min: int = 5
     stretch_reminder_enabled: bool = False
     stretch_reminder_min: int = 45
+    agy_sync_enabled: bool = True
     task_api_enabled: bool = True
     task_api_port: int = 17823
     last_x: int | None = None
