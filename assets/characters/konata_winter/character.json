@@ -1,0 +1,141 @@
+{
+  "id": "konata_winter",
+  "name": "泉此方（冬装）",
+  "english_name": "Konata Izumi (Winter)",
+  "series": "幸运星 / Lucky Star",
+  "version": "1.0.0",
+  "description": "冬装牛角扣大衣与鹅黄围巾造型的泉此方桌宠，4.5头身平涂动画风。",
+  "default_size": 220,
+  "baseline_ratio": 0.953125,
+  "collar_anchor": [0.5, 0.36],
+  "default_facing": "right",
+  "walk_speed": 68.0,
+  "actions": {
+    "idle": {
+      "label": "待机发呆",
+      "frames_dir": "frames/idle",
+      "fps": 6,
+      "weight": 30,
+      "min_duration": 4.0,
+      "max_duration": 9.0,
+      "autonomous": true,
+      "dialogues": [
+        "唔…今天的新番更新了吗？",
+        "冬天把手揣进兜里最舒服了～",
+        "贫乳是稀有价值哦！",
+        "作业什么的，明天早上再抄小镜的吧～",
+        "诶嘿，你在看什么呀？",
+        "冬天果然还是躲在被炉里最好了…"
+      ]
+    },
+    "walk": {
+      "label": "插兜散步",
+      "frames_dir": "frames/walk",
+      "fps": 10,
+      "weight": 26,
+      "min_duration": 4.0,
+      "max_duration": 9.0,
+      "autonomous": true,
+      "movable": true,
+      "facing": "right",
+      "dialogues": [
+        "溜达溜达～顺便去秋叶原看看限定版！",
+        "哒哒哒，巡逻任务栏中～",
+        "走两步暖和暖和～"
+      ]
+    },
+    "gaming": {
+      "label": "盘腿玩掌机",
+      "frames_dir": "frames/gaming",
+      "fps": 6,
+      "weight": 20,
+      "min_duration": 10.0,
+      "max_duration": 22.0,
+      "autonomous": true,
+      "dialogues": [
+        "这关 Boss 怎么又秒杀我了！再来一把！",
+        "别打扰我，马上就刷出稀有掉落了！",
+        "攻略组诚不欺我，这招连段超好用！",
+        "通宵肝活动什么的，完全没问题～"
+      ]
+    },
+    "eat": {
+      "label": "吃巧克力螺",
+      "frames_dir": "frames/eat",
+      "fps": 6,
+      "weight": 14,
+      "min_duration": 9.0,
+      "max_duration": 16.0,
+      "autonomous": true,
+      "dialogues": [
+        "巧克力螺面包，到底该从粗的那头还是细的那头开始吃呢…",
+        "嗯嘛嗯嘛～巧克力馅好甜！",
+        "把细的那头揪下来蘸着吃，简直是天才吃法！",
+        "工作累了的话，也吃点甜食补充糖分吧～"
+      ]
+    },
+    "sleep": {
+      "label": "抱膝打瞌睡",
+      "frames_dir": "frames/sleep",
+      "fps": 4,
+      "weight": 10,
+      "min_duration": 14.0,
+      "max_duration": 28.0,
+      "autonomous": true,
+      "dialogues": [
+        "Zzz…再睡五分钟…",
+        "呼…限定特典…别跑…Zzz",
+        "唔嗯…昨晚通宵打游戏太困了…"
+      ]
+    },
+    "drag": {
+      "label": "拎衣领晃动",
+      "frames_dir": "frames/drag",
+      "fps": 10,
+      "weight": 0,
+      "autonomous": false,
+      "anchor": "collar",
+      "dialogues": [
+        "呜哇哇—别拎我后衣领啦！",
+        "晃晕了晃晕了！放我下来呀～",
+        "虽然我很轻，但也不是挂件哦！",
+        "围巾要歪掉啦！"
+      ]
+    }
+  },
+  "events": {
+    "greet": [
+      "哟！泉此方报道～今天也要一起摸鱼…啊不，一起加油哦！",
+      "早上好呀—不对，现在几点了？总之我来陪你啦！"
+    ],
+    "poke_sleep": [
+      "唔…谁戳我…还没到放学时间吧…",
+      "哈啊—被吵醒了，那我就起来活动一下吧！"
+    ],
+    "poke_gaming": [
+      "呀！手滑按错键了！赔我一条命！",
+      "干嘛戳我，要一起联机吗？"
+    ],
+    "poke_eat": [
+      "不给不给，这最后一个巧克力螺是我的！",
+      "吃东西的时候戳我容易噎到啦～"
+    ],
+    "land_high": [
+      "呜哇—好险好险，稳稳落地！",
+      "轻功着陆！10分满分！"
+    ],
+    "pomodoro_start": [
+      "番茄钟开始！专注时间，我会乖乖在旁边陪你的～"
+    ],
+    "pomodoro_work_done": [
+      "叮咚！专注时间结束啦～快起来伸个懒腰，吃点零食休息一下吧！"
+    ],
+    "pomodoro_break_done": [
+      "休息结束！充完电就继续下一轮吧，加油哦～"
+    ],
+    "stretch_reminder": [
+      "坐了好久啦！快站起来活动活动肩膀、喝口水看看远处吧～",
+      "久坐提醒！别像我通宵打游戏一样一直盯着屏幕哦！"
+    ]
+  }
+}

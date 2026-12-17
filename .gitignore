@@ -1,0 +1,22 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.eggs/
+build/
+dist/
+.venv/
+venv/
+.pytest_cache/
+
+# Raw archives & local temp files
+*.zip
+*.rar
+*.7z
+*.log
+.DS_Store
+Thumbs.db
+
+# User local runtime settings
+settings.local.json

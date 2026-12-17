@@ -1,0 +1,21 @@
+[build-system]
+requires = ["setuptools>=68.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "konata-desktop-pet"
+version = "0.1.0"
+description = "An extensible PySide6 desktop pet featuring Konata Izumi (Winter) with autonomous behaviors, collar-drag physics, speech bubbles, and Pomodoro reminders."
+readme = "README.md"
+requires-python = ">=3.10"
+license = { text = "MIT" }
+authors = [{ name = "yunziiii" }]
+dependencies = [
+    "PySide6>=6.7.0,<6.10.0",
+]
+
+[project.gui-scripts]
+konata-pet = "konata_pet.main:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]

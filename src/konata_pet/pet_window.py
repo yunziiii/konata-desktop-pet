@@ -1,0 +1,581 @@
+"""Main frameless translucent desktop pet window."""
+
+from __future__ import annotations
+
+import time
+from pathlib import Path
+
+from PySide6.QtCore import QPoint, QPointF, QRect, Qt, QTimer, QUrl
+from PySide6.QtGui import QDesktopServices, QGuiApplication, QMouseEvent, QPainter, QPixmap
+from PySide6.QtWidgets import QApplication, QWidget
+
+from .bubble import SpeechBubbleWidget
+from .character_pack import (
+    CharacterPack,
+    SpriteFrameCache,
+    builtin_characters_dir,
+    discover_character_packs,
+)
+from .config import PetSettings, user_characters_dir
+from .physics import PetPhysics, ScreenBounds
+from .pomodoro import create_pomodoro_controller
+from .settings_dialog import SettingsDialog
+from .state_machine import BehaviorStateMachine, StateTransition
+from .tray_menu import PetTrayManager, build_pet_menu
+
+
+class DesktopPetWindow(QWidget):
+    """Frameless, per-pixel translucent desktop pet with smooth animations & physics."""
+
+    DRAG_THRESHOLD_PX = 4
+    TICK_MS = 16  # ~60 FPS movement & physics loop
+
+    def __init__(
+        self,
+        settings: PetSettings,
+        packs: dict[str, CharacterPack],
+        config_path: Path | None = None,
+    ) -> None:
+        super().__init__()
+        self.settings = settings
+        self.packs = packs
+        self.config_path = config_path
+
+        if settings.character_id in packs:
+            self.pack = packs[settings.character_id]
+        else:
+            self.pack = next(iter(packs.values()))
+            self.settings.character_id = self.pack.id
+
+        self.sprite_cache = SpriteFrameCache(self.pack)
+        self.fsm = BehaviorStateMachine(self.pack, auto_behavior=settings.auto_behavior)
+        self.physics = PetPhysics()
+
+        # Position stored in floats for silky sub-pixel walking & gravity
+        self._pos_x: float = 0.0
+        self._pos_y: float = 0.0
+        self._frame_index: int = 0
+        self._current_frames: list[QPixmap] = []
+
+        # Mouse interaction state
+        self._mouse_pressed: bool = False
+        self._dragging: bool = False
+        self._press_global_pos = QPointF()
+        self._drag_offset = QPointF()
+        self._collar_lerp_t: float = 1.0
+        self._drag_start_offset = QPointF()
+        self._last_tick_time: float = time.monotonic()
+
+        # Floating speech bubble
+        self.bubble = SpeechBubbleWidget()
+        self.bubble.set_always_on_top(settings.always_on_top)
+
+        # Pomodoro & stretch reminder controller
+        self.pomodoro = create_pomodoro_controller(
+            work_minutes=settings.pomodoro_work_min,
+            break_minutes=settings.pomodoro_break_min,
+            stretch_enabled=settings.stretch_reminder_enabled,
+            stretch_minutes=settings.stretch_reminder_min,
+            parent=self,
+        )
+        self.pomodoro.work_started.connect(self._on_pomodoro_work_started)
+        self.pomodoro.work_finished.connect(self._on_pomodoro_work_finished)
+        self.pomodoro.break_finished.connect(self._on_pomodoro_break_finished)
+        self.pomodoro.stretch_due.connect(self._on_stretch_due)
+
+        # Window attributes for true per-pixel alpha transparency
+        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
+        self.setAttribute(Qt.WidgetAttribute.WA_NoSystemBackground, True)
+        self._apply_window_flags(show_again=False)
+        self.setWindowTitle(f"Konata Desktop Pet — {self.pack.name}")
+
+        # Timers (initialize before sizing/animation sync)
+        self._anim_timer = QTimer(self)
+        self._anim_timer.timeout.connect(self._advance_frame)
+
+        self._tick_timer = QTimer(self)
+        self._tick_timer.setInterval(self.TICK_MS)
+        self._tick_timer.timeout.connect(self._on_tick)
+
+        # Size and initial placement on taskbar
+        self._apply_target_size(anchor_feet=False)
+        self._place_initial_position()
+
+        # System tray
+        self.tray_manager = PetTrayManager(self)
+        self.pomodoro.status_changed.connect(self.tray_manager.refresh_tooltip)
+
+        # Kick off initial idle animation & greeting
+        self._sync_animation(reset_frame=True)
+        self._tick_timer.start()
+        QTimer.singleShot(500, self._show_greeting)
+
+    # ------------------------------------------------------------------
+    # Geometry & Screen Helpers
+    # ------------------------------------------------------------------
+    @property
+    def target_size(self) -> int:
+        return max(96, int(round(self.pack.default_size * self.settings.scale)))
+
+    def _current_screen_rect(self) -> QRect:
+        center = self.frameGeometry().center()
+        screen = QGuiApplication.screenAt(center) or QGuiApplication.primaryScreen()
+        return screen.availableGeometry()
+
+    def _current_bounds(self) -> ScreenBounds:
+        rect = self._current_screen_rect()
+        return ScreenBounds(
+            left=rect.left(),
+            top=rect.top(),
+            right=rect.right(),
+            bottom=rect.bottom(),
+        )
+
+    def _apply_window_flags(self, *, show_again: bool = True) -> None:
+        flags = Qt.WindowType.FramelessWindowHint | Qt.WindowType.Tool
+        if self.settings.always_on_top:
+            flags |= Qt.WindowType.WindowStaysOnTopHint
+        self.setWindowFlags(flags)
+        self.bubble.set_always_on_top(self.settings.always_on_top)
+        if show_again:
+            self.show()
+
+    def _apply_target_size(self, *, anchor_feet: bool = True) -> None:
+        old_w, old_h = self.width(), self.height()
+        new_size = self.target_size
+        self.setFixedSize(new_size, new_size)
+
+        if anchor_feet and old_w > 0 and old_h > 0:
+            old_foot_x = self._pos_x + old_w * 0.5
+            old_foot_y = self._pos_y + old_h * self.pack.baseline_ratio
+            self._pos_x = old_foot_x - new_size * 0.5
+            self._pos_y = old_foot_y - new_size * self.pack.baseline_ratio
+            bounds = self._current_bounds()
+            self._pos_x = bounds.clamp_x(self._pos_x, new_size)
+            if self.settings.gravity_enabled and not self._dragging:
+                self._pos_y = float(bounds.ground_window_y(new_size, self.pack.baseline_ratio))
+            self._commit_position()
+
+        self._sync_animation(reset_frame=False)
+
+    def _place_initial_position(self) -> None:
+        bounds = self._current_bounds()
+        ground_y = float(bounds.ground_window_y(self.height(), self.pack.baseline_ratio))
+        if self.settings.last_x is not None and self.settings.last_y is not None:
+            self._pos_x = bounds.clamp_x(float(self.settings.last_x), self.width())
+            if self.settings.gravity_enabled:
+                self._pos_y = ground_y
+            else:
+                self._pos_y = max(float(bounds.top), min(ground_y, float(self.settings.last_y)))
+        else:
+            # Default to bottom-right area above taskbar
+            self._pos_x = bounds.clamp_x(float(bounds.right - self.width() - 96), self.width())
+            self._pos_y = ground_y
+        self._commit_position()
+
+    def _commit_position(self) -> None:
+        self.move(int(round(self._pos_x)), int(round(self._pos_y)))
+        if self.bubble.isVisible():
+            self.bubble.reposition_above(self.frameGeometry(), self._current_screen_rect())
+
+    def _show_greeting(self) -> None:
+        greet = self.pack.pick_event_dialogue("greet")
+        if greet:
+            self.say(greet)
+
+    # ------------------------------------------------------------------
+    # Animation & Rendering
+    # ------------------------------------------------------------------
+    def _should_flip_horizontally(self) -> bool:
+        spec = self.fsm.current_spec
+        if spec.facing == "none":
+            return False
+        if spec.facing == "left":
+            return self.fsm.facing_right
+        return not self.fsm.facing_right
+
+    def _sync_animation(self, *, reset_frame: bool = False) -> None:
+        spec = self.fsm.current_spec
+        flipped = self._should_flip_horizontally()
+        self._current_frames = self.sprite_cache.get_frames(
+            spec.name,
+            self.target_size,
+            flipped=flipped,
+        )
+        if reset_frame or self._frame_index >= max(1, len(self._current_frames)):
+            self._frame_index = 0
+
+        interval = spec.frame_interval_ms
+        if self._anim_timer.interval() != interval or not self._anim_timer.isActive():
+            self._anim_timer.start(interval)
+        self.update()
+
+    def _advance_frame(self) -> None:
+        if not self._current_frames:
+            return
+        self._frame_index = (self._frame_index + 1) % len(self._current_frames)
+        self.update()
+
+    def paintEvent(self, event) -> None:  # noqa: N802
+        if not self._current_frames:
+            return
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
+        frame = self._current_frames[self._frame_index % len(self._current_frames)]
+        draw_x = (self.width() - frame.width()) // 2
+        draw_y = (self.height() - frame.height()) // 2
+        painter.drawPixmap(draw_x, draw_y, frame)
+
+    # ------------------------------------------------------------------
+    # Main Simulation Loop (60Hz)
+    # ------------------------------------------------------------------
+    def _apply_transition(self, transition: StateTransition | None, *, reset_frame: bool = True) -> None:
+        if transition is None:
+            return
+        self._sync_animation(reset_frame=reset_frame)
+        if transition.dialogue:
+            self.say(transition.dialogue)
+
+    def _on_tick(self) -> None:
+        now = time.monotonic()
+        dt = max(0.001, min(0.05, now - self._last_tick_time))
+        self._last_tick_time = now
+
+        if not self.isVisible():
+            return
+
+        # Smooth collar anchor pull-in during the first ~100ms of dragging
+        if self._dragging:
+            if self._collar_lerp_t < 1.0:
+                self._collar_lerp_t = min(1.0, self._collar_lerp_t + dt * 10.0)
+                collar_x = self.width() * self.pack.collar_anchor[0]
+                collar_y = self.height() * self.pack.collar_anchor[1]
+                t = 1.0 - (1.0 - self._collar_lerp_t) ** 3  # Ease-out cubic
+                cur_ox = self._drag_start_offset.x() + (collar_x - self._drag_start_offset.x()) * t
+                cur_oy = self._drag_start_offset.y() + (collar_y - self._drag_start_offset.y()) * t
+                self._drag_offset = QPointF(cur_ox, cur_oy)
+                cursor = self.cursor().pos()
+                self._pos_x = cursor.x() - self._drag_offset.x()
+                self._pos_y = cursor.y() - self._drag_offset.y()
+                self._commit_position()
+            return
+
+        # Gravity fall physics
+        if self.physics.is_falling:
+            bounds = self._current_bounds()
+            step = self.physics.step(
+                self._pos_x,
+                self._pos_y,
+                dt,
+                self.width(),
+                self.height(),
+                self.pack.baseline_ratio,
+                bounds,
+            )
+            self._pos_x = step.x
+            self._pos_y = step.y
+            self._commit_position()
+            if step.landed:
+                self._apply_transition(self.fsm.on_landed(step.fall_distance))
+                self._save_position()
+            return
+
+        # Autonomous walking along the taskbar
+        if self.fsm.is_walking:
+            bounds = self._current_bounds()
+            speed = self.pack.walk_speed * self.settings.walk_speed_multiplier
+            direction = 1.0 if self.fsm.facing_right else -1.0
+            next_x = self._pos_x + direction * speed * dt
+            min_x = float(bounds.left)
+            max_x = float(max(bounds.left, bounds.right - self.width()))
+
+            if next_x <= min_x:
+                next_x = min_x
+                self.fsm.reverse_direction()
+                self._sync_animation(reset_frame=False)
+            elif next_x >= max_x:
+                next_x = max_x
+                self.fsm.reverse_direction()
+                self._sync_animation(reset_frame=False)
+
+            self._pos_x = next_x
+            if self.settings.gravity_enabled:
+                self._pos_y = float(bounds.ground_window_y(self.height(), self.pack.baseline_ratio))
+            self._commit_position()
+
+        # Autonomous behavior timer
+        transition = self.fsm.tick(dt)
+        if transition is not None:
+            self._apply_transition(transition)
+
+    # ------------------------------------------------------------------
+    # Mouse Interactions
+    # ------------------------------------------------------------------
+    def mousePressEvent(self, event: QMouseEvent) -> None:  # noqa: N802
+        if event.button() == Qt.MouseButton.LeftButton:
+            self._mouse_pressed = True
+            self._dragging = False
+            self._press_global_pos = event.globalPosition()
+            self._drag_offset = event.position()
+            self._drag_start_offset = event.position()
+            self.physics.reset_drag()
+            event.accept()
+        elif event.button() == Qt.MouseButton.RightButton:
+            menu = build_pet_menu(self, self)
+            menu.exec(event.globalPosition().toPoint())
+            event.accept()
+
+    def mouseMoveEvent(self, event: QMouseEvent) -> None:  # noqa: N802
+        if not self._mouse_pressed or not (event.buttons() & Qt.MouseButton.LeftButton):
+            return
+
+        gpos = event.globalPosition()
+        if not self._dragging:
+            delta = gpos - self._press_global_pos
+            if delta.manhattanLength() < self.DRAG_THRESHOLD_PX:
+                return
+            self._dragging = True
+            self._collar_lerp_t = 0.0
+            self._drag_start_offset = self._drag_offset
+            self.setCursor(Qt.CursorShape.ClosedHandCursor)
+            self._apply_transition(self.fsm.begin_drag())
+
+        self._pos_x = gpos.x() - self._drag_offset.x()
+        self._pos_y = gpos.y() - self._drag_offset.y()
+        self.physics.record_drag_sample(time.monotonic(), self._pos_x, self._pos_y)
+        self._commit_position()
+        event.accept()
+
+    def mouseReleaseEvent(self, event: QMouseEvent) -> None:  # noqa: N802
+        if event.button() != Qt.MouseButton.LeftButton:
+            return
+        was_dragging = self._dragging
+        self._mouse_pressed = False
+        self._dragging = False
+        self.unsetCursor()
+
+        if was_dragging:
+            bounds = self._current_bounds()
+            ground_y = float(bounds.ground_window_y(self.height(), self.pack.baseline_ratio))
+            should_fall = self.settings.gravity_enabled and self._pos_y < ground_y - 2.0
+            if should_fall:
+                vx, vy = self.physics.compute_throw_velocity()
+                self.physics.start_fall(self._pos_y, vx=vx, vy=vy)
+                self._apply_transition(self.fsm.end_drag(will_fall=True), reset_frame=False)
+            else:
+                if self.settings.gravity_enabled:
+                    self._pos_y = ground_y
+                    self._pos_x = bounds.clamp_x(self._pos_x, self.width())
+                    self._commit_position()
+                self._apply_transition(self.fsm.end_drag(will_fall=False))
+                self._save_position()
+        else:
+            # Short click -> poke reaction
+            transition = self.fsm.on_poke()
+            self._apply_transition(transition, reset_frame=(transition.action != self.fsm.current_action))
+
+        event.accept()
+
+    def mouseDoubleClickEvent(self, event: QMouseEvent) -> None:  # noqa: N802
+        if event.button() == Qt.MouseButton.LeftButton:
+            self._mouse_pressed = False
+            self._dragging = False
+            self._apply_transition(self.fsm.on_double_click())
+            event.accept()
+
+    # ------------------------------------------------------------------
+    # Speech Bubble & Pomodoro Handlers
+    # ------------------------------------------------------------------
+    def say(self, text: str, *, force: bool = False) -> None:
+        if not text:
+            return
+        if not self.settings.show_bubbles and not force:
+            return
+        if not self.isVisible():
+            return
+        duration_ms = int(round(self.settings.bubble_duration_sec * 1000))
+        self.bubble.show_message(text, duration_ms=duration_ms)
+        self.bubble.reposition_above(self.frameGeometry(), self._current_screen_rect())
+
+    def start_pomodoro(self) -> None:
+        self.pomodoro.start()
+
+    def stop_pomodoro(self) -> None:
+        self.pomodoro.stop()
+        self.say("好哒，番茄钟先停掉啦～")
+
+    def _on_pomodoro_work_started(self) -> None:
+        line = self.pack.pick_event_dialogue("pomodoro_start") or "番茄钟专注时间开始！加油哦～"
+        self.say(line, force=True)
+
+    def _on_pomodoro_work_finished(self) -> None:
+        line = self.pack.pick_event_dialogue("pomodoro_work_done") or "专注时间结束啦！起来休息一下吧～"
+        celebrate = "eat" if "eat" in self.pack.actions else "idle"
+        self._apply_transition(self.fsm.set_manual_action(celebrate, lock=False))
+        self.say(line, force=True)
+        self.tray_manager.notify("🍅 番茄钟专注结束", line)
+
+    def _on_pomodoro_break_finished(self) -> None:
+        line = self.pack.pick_event_dialogue("pomodoro_break_done") or "休息时间结束啦！准备继续加油吧～"
+        self.say(line, force=True)
+        self.tray_manager.notify("✨ 休息结束", line)
+
+    def _on_stretch_due(self) -> None:
+        line = self.pack.pick_event_dialogue("stretch_reminder") or "坐了好久啦，起来伸个懒腰喝口水吧！"
+        self.say(line, force=True)
+        self.tray_manager.notify("💧 久坐提醒", line)
+
+    # ------------------------------------------------------------------
+    # Menu & Settings Actions
+    # ------------------------------------------------------------------
+    def trigger_manual_action(self, action_name: str) -> None:
+        self.physics.stop()
+        self._apply_transition(self.fsm.set_manual_action(action_name, lock=False))
+
+    def toggle_lock_action(self) -> None:
+        locked = self.fsm.toggle_lock_current()
+        if locked:
+            self.say(f"已锁定「{self.fsm.current_spec.label}」，随时可以在右键菜单解除哦～")
+        else:
+            self.say("解除锁定啦，我可以自由活动咯～")
+
+    def set_scale(self, scale: float) -> None:
+        self.settings.scale = scale
+        self.settings.clamp()
+        self._apply_target_size(anchor_feet=True)
+        self._save_settings()
+
+    def toggle_auto_behavior(self) -> None:
+        self.settings.auto_behavior = not self.settings.auto_behavior
+        self.fsm.auto_behavior = self.settings.auto_behavior
+        self._save_settings()
+
+    def toggle_gravity(self) -> None:
+        self.settings.gravity_enabled = not self.settings.gravity_enabled
+        if self.settings.gravity_enabled:
+            self.snap_to_taskbar()
+        self._save_settings()
+
+    def toggle_always_on_top(self) -> None:
+        self.settings.always_on_top = not self.settings.always_on_top
+        self._apply_window_flags(show_again=self.isVisible())
+        self._save_settings()
+
+    def toggle_bubbles(self) -> None:
+        self.settings.show_bubbles = not self.settings.show_bubbles
+        if not self.settings.show_bubbles:
+            self.bubble.hide_immediately()
+        self._save_settings()
+
+    def toggle_stretch_reminder(self) -> None:
+        self.settings.stretch_reminder_enabled = not self.settings.stretch_reminder_enabled
+        self.pomodoro.configure(
+            work_minutes=self.settings.pomodoro_work_min,
+            break_minutes=self.settings.pomodoro_break_min,
+            stretch_enabled=self.settings.stretch_reminder_enabled,
+            stretch_minutes=self.settings.stretch_reminder_min,
+        )
+        self._save_settings()
+        if self.settings.stretch_reminder_enabled:
+            self.say(f"开启久坐提醒啦！每 {self.settings.stretch_reminder_min} 分钟提醒你活动一下～")
+
+    def snap_to_taskbar(self) -> None:
+        self.physics.stop()
+        bounds = self._current_bounds()
+        self._pos_x = bounds.clamp_x(self._pos_x, self.width())
+        self._pos_y = float(bounds.ground_window_y(self.height(), self.pack.baseline_ratio))
+        self._commit_position()
+        self._save_position()
+
+    def switch_character(self, pack_id: str) -> None:
+        if pack_id not in self.packs or pack_id == self.pack.id:
+            return
+        self.pack = self.packs[pack_id]
+        self.settings.character_id = pack_id
+        self.sprite_cache = SpriteFrameCache(self.pack)
+        self.setWindowTitle(f"Konata Desktop Pet — {self.pack.name}")
+        self._apply_target_size(anchor_feet=True)
+        self._apply_transition(self.fsm.set_pack(self.pack))
+        self.tray_manager.refresh_icon()
+        self.tray_manager.refresh_tooltip(self.pomodoro.tracker.status_text())
+        self._save_settings()
+
+    def reload_character_packs(self) -> None:
+        self.packs = discover_character_packs([builtin_characters_dir(), user_characters_dir()])
+        if self.pack.id in self.packs:
+            self.pack = self.packs[self.pack.id]
+            self.sprite_cache = SpriteFrameCache(self.pack)
+            self.fsm.pack = self.pack
+            self._sync_animation(reset_frame=False)
+        self.say(f"重新扫描完成！当前共有 {len(self.packs)} 个角色包，{len(self.pack.actions)} 个动作～")
+
+    def open_user_characters_dir(self) -> None:
+        target = user_characters_dir()
+        target.mkdir(parents=True, exist_ok=True)
+        QDesktopServices.openUrl(QUrl.fromLocalFile(str(target)))
+
+    def open_settings_dialog(self) -> None:
+        dialog = SettingsDialog(
+            self.settings,
+            self.packs,
+            on_open_characters_dir=self.open_user_characters_dir,
+            parent=self,
+        )
+        if dialog.exec():
+            new_settings = dialog.build_settings()
+            self._apply_new_settings(new_settings)
+
+    def _apply_new_settings(self, new_settings: PetSettings) -> None:
+        old_char = self.settings.character_id
+        old_top = self.settings.always_on_top
+        old_scale = self.settings.scale
+
+        self.settings = new_settings
+        self.fsm.auto_behavior = new_settings.auto_behavior
+        self.pomodoro.configure(
+            work_minutes=new_settings.pomodoro_work_min,
+            break_minutes=new_settings.pomodoro_break_min,
+            stretch_enabled=new_settings.stretch_reminder_enabled,
+            stretch_minutes=new_settings.stretch_reminder_min,
+        )
+
+        if not new_settings.show_bubbles:
+            self.bubble.hide_immediately()
+        if new_settings.character_id != old_char and new_settings.character_id in self.packs:
+            self.switch_character(new_settings.character_id)
+        if abs(new_settings.scale - old_scale) > 1e-3:
+            self._apply_target_size(anchor_feet=True)
+        if new_settings.always_on_top != old_top:
+            self._apply_window_flags(show_again=self.isVisible())
+        if new_settings.gravity_enabled:
+            self.snap_to_taskbar()
+
+        self._save_settings()
+
+    def toggle_visibility(self) -> None:
+        if self.isVisible():
+            self.bubble.hide_immediately()
+            self.hide()
+        else:
+            self.show()
+            self.raise_()
+
+    def _save_position(self) -> None:
+        self.settings.last_x = int(round(self._pos_x))
+        self.settings.last_y = int(round(self._pos_y))
+        self._save_settings()
+
+    def _save_settings(self) -> None:
+        self.settings.save(self.config_path)
+
+    def quit_application(self) -> None:
+        self._save_position()
+        self.bubble.hide_immediately()
+        self.tray_manager.tray.hide()
+        QApplication.quit()
+
+    def closeEvent(self, event) -> None:  # noqa: N802
+        self._save_position()
+        self.bubble.hide_immediately()
+        super().closeEvent(event)
