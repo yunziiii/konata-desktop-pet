@@ -5,7 +5,7 @@ from __future__ import annotations
 import time
 from pathlib import Path
 
-from PySide6.QtCore import QPoint, QPointF, QRect, Qt, QTimer, QUrl
+from PySide6.QtCore import QPointF, QRect, Qt, QTimer, QUrl
 from PySide6.QtGui import QDesktopServices, QGuiApplication, QMouseEvent, QPainter, QPixmap
 from PySide6.QtWidgets import QApplication, QWidget
 
@@ -16,18 +16,20 @@ from .character_pack import (
     builtin_characters_dir,
     discover_character_packs,
 )
-from .config import PetSettings, user_characters_dir
+from .config import PetSettings, default_tasks_file_path, user_characters_dir
 from .physics import PetPhysics, ScreenBounds
 from .pomodoro import create_pomodoro_controller
 from .settings_dialog import SettingsDialog
 from .state_machine import BehaviorStateMachine, StateTransition
+from .task_monitor import create_task_status_bridge
 from .tray_menu import PetTrayManager, build_pet_menu
 
 
 class DesktopPetWindow(QWidget):
-    """Frameless, per-pixel translucent desktop pet with smooth animations & physics."""
+    """Frameless, per-pixel translucent desktop pet with smooth animations, edge climb/peek & task states."""
 
     DRAG_THRESHOLD_PX = 4
+    EDGE_GRAB_MARGIN_PX = 20
     TICK_MS = 16  # ~60 FPS movement & physics loop
 
     def __init__(
@@ -35,6 +37,7 @@ class DesktopPetWindow(QWidget):
         settings: PetSettings,
         packs: dict[str, CharacterPack],
         config_path: Path | None = None,
+        enable_task_bridge: bool = True,
     ) -> None:
         super().__init__()
         self.settings = settings
@@ -51,7 +54,7 @@ class DesktopPetWindow(QWidget):
         self.fsm = BehaviorStateMachine(self.pack, auto_behavior=settings.auto_behavior)
         self.physics = PetPhysics()
 
-        # Position stored in floats for silky sub-pixel walking & gravity
+        # Position stored in floats for silky sub-pixel walking, climbing & gravity
         self._pos_x: float = 0.0
         self._pos_y: float = 0.0
         self._frame_index: int = 0
@@ -83,6 +86,15 @@ class DesktopPetWindow(QWidget):
         self.pomodoro.break_finished.connect(self._on_pomodoro_break_finished)
         self.pomodoro.stretch_due.connect(self._on_stretch_due)
 
+        # External task status bridge (tasks.json watcher + optional localhost HTTP API)
+        self.task_bridge = create_task_status_bridge(
+            default_tasks_file_path(),
+            http_enabled=enable_task_bridge and settings.task_api_enabled,
+            http_port=settings.task_api_port,
+            parent=self,
+        )
+        self.task_bridge.tasks_updated.connect(self._on_external_tasks_updated)
+
         # Window attributes for true per-pixel alpha transparency
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
         self.setAttribute(Qt.WidgetAttribute.WA_NoSystemBackground, True)
@@ -98,7 +110,7 @@ class DesktopPetWindow(QWidget):
         self._tick_timer.timeout.connect(self._on_tick)
 
         # Size and initial placement on taskbar
-        self._apply_target_size(anchor_feet=False)
+        self._sync_window_size(anchor_feet=False)
         self._place_initial_position()
 
         # System tray
@@ -114,8 +126,17 @@ class DesktopPetWindow(QWidget):
     # Geometry & Screen Helpers
     # ------------------------------------------------------------------
     @property
-    def target_size(self) -> int:
+    def target_height(self) -> int:
         return max(96, int(round(self.pack.default_size * self.settings.scale)))
+
+    # Keep alias for backwards compatibility
+    @property
+    def target_size(self) -> int:
+        return self.target_height
+
+    @property
+    def current_baseline_ratio(self) -> float:
+        return self.pack.baseline_for(self.fsm.current_action)
 
     def _current_screen_rect(self) -> QRect:
         center = self.frameGeometry().center()
@@ -131,6 +152,19 @@ class DesktopPetWindow(QWidget):
             bottom=rect.bottom(),
         )
 
+    def _detect_near_edge(self, bounds: ScreenBounds) -> str | None:
+        if self._pos_x <= bounds.left + self.EDGE_GRAB_MARGIN_PX:
+            return "left"
+        if self._pos_x + self.width() >= bounds.right - self.EDGE_GRAB_MARGIN_PX:
+            return "right"
+        return None
+
+    def _prefer_right_edge(self) -> bool:
+        bounds = self._current_bounds()
+        center_x = self._pos_x + self.width() * 0.5
+        mid_x = (bounds.left + bounds.right) * 0.5
+        return center_x >= mid_x
+
     def _apply_window_flags(self, *, show_again: bool = True) -> None:
         flags = Qt.WindowType.FramelessWindowHint | Qt.WindowType.Tool
         if self.settings.always_on_top:
@@ -140,27 +174,56 @@ class DesktopPetWindow(QWidget):
         if show_again:
             self.show()
 
-    def _apply_target_size(self, *, anchor_feet: bool = True) -> None:
+    def _sync_window_size(self, *, anchor_feet: bool = True, snap_edge: str | None = None) -> None:
+        """Resize window to match current action's aspect ratio (e.g. 512x512 or 640x512)."""
         old_w, old_h = self.width(), self.height()
-        new_size = self.target_size
-        self.setFixedSize(new_size, new_size)
+        new_w, new_h = self.sprite_cache.get_frame_size(self.fsm.current_action, self.target_height)
+        size_changed = (old_w != new_w or old_h != new_h)
+        if size_changed:
+            self.setFixedSize(new_w, new_h)
 
         if anchor_feet and old_w > 0 and old_h > 0:
-            old_foot_x = self._pos_x + old_w * 0.5
-            old_foot_y = self._pos_y + old_h * self.pack.baseline_ratio
-            self._pos_x = old_foot_x - new_size * 0.5
-            self._pos_y = old_foot_y - new_size * self.pack.baseline_ratio
             bounds = self._current_bounds()
-            self._pos_x = bounds.clamp_x(self._pos_x, new_size)
-            if self.settings.gravity_enabled and not self._dragging:
-                self._pos_y = float(bounds.ground_window_y(new_size, self.pack.baseline_ratio))
+            baseline = self.current_baseline_ratio
+            if snap_edge == "left":
+                self._pos_x = float(bounds.left)
+            elif snap_edge == "right":
+                self._pos_x = float(bounds.right - new_w + 1)
+            elif size_changed:
+                old_foot_x = self._pos_x + old_w * 0.5
+                self._pos_x = bounds.clamp_x(old_foot_x - new_w * 0.5, new_w)
+
+            if self.fsm.is_climbing:
+                min_y = float(bounds.top + 12)
+                max_y = float(bounds.ground_window_y(new_h, baseline))
+                self._pos_y = max(min_y, min(max_y, self._pos_y))
+            elif self.settings.gravity_enabled and not self._dragging and not self.physics.is_falling:
+                self._pos_y = float(bounds.ground_window_y(new_h, baseline))
+            elif size_changed:
+                old_foot_y = self._pos_y + old_h * baseline
+                self._pos_y = old_foot_y - new_h * baseline
+
             self._commit_position()
 
-        self._sync_animation(reset_frame=False)
+    def _snap_to_edge(self, edge: str) -> None:
+        """Snap flush (0px gap) to left or right screen edge."""
+        bounds = self._current_bounds()
+        if edge == "left":
+            self._pos_x = float(bounds.left)
+        else:
+            self._pos_x = float(bounds.right - self.width() + 1)
+
+        ground_y = float(bounds.ground_window_y(self.height(), self.current_baseline_ratio))
+        if self.fsm.is_edge_peeking and self.settings.gravity_enabled:
+            self._pos_y = ground_y
+        elif self.fsm.is_climbing:
+            min_y = float(bounds.top + 12)
+            self._pos_y = max(min_y, min(ground_y, self._pos_y))
+        self._commit_position()
 
     def _place_initial_position(self) -> None:
         bounds = self._current_bounds()
-        ground_y = float(bounds.ground_window_y(self.height(), self.pack.baseline_ratio))
+        ground_y = float(bounds.ground_window_y(self.height(), self.current_baseline_ratio))
         if self.settings.last_x is not None and self.settings.last_y is not None:
             self._pos_x = bounds.clamp_x(float(self.settings.last_x), self.width())
             if self.settings.gravity_enabled:
@@ -168,7 +231,6 @@ class DesktopPetWindow(QWidget):
             else:
                 self._pos_y = max(float(bounds.top), min(ground_y, float(self.settings.last_y)))
         else:
-            # Default to bottom-right area above taskbar
             self._pos_x = bounds.clamp_x(float(bounds.right - self.width() - 96), self.width())
             self._pos_y = ground_y
         self._commit_position()
@@ -199,7 +261,7 @@ class DesktopPetWindow(QWidget):
         flipped = self._should_flip_horizontally()
         self._current_frames = self.sprite_cache.get_frames(
             spec.name,
-            self.target_size,
+            self.target_height,
             flipped=flipped,
         )
         if reset_frame or self._frame_index >= max(1, len(self._current_frames)):
@@ -233,9 +295,26 @@ class DesktopPetWindow(QWidget):
     def _apply_transition(self, transition: StateTransition | None, *, reset_frame: bool = True) -> None:
         if transition is None:
             return
+        was_climbing_high = False
+        bounds = self._current_bounds()
+        ground_y = float(bounds.ground_window_y(self.height(), self.current_baseline_ratio))
+        if not self.fsm.is_climbing and not self._dragging and not self.physics.is_falling:
+            if self.settings.gravity_enabled and self._pos_y < ground_y - 12.0:
+                was_climbing_high = True
+
+        self._sync_window_size(anchor_feet=(not was_climbing_high), snap_edge=transition.snap_edge)
+        if transition.snap_edge in ("left", "right"):
+            self._snap_to_edge(transition.snap_edge)
+
         self._sync_animation(reset_frame=reset_frame)
         if transition.dialogue:
             self.say(transition.dialogue)
+
+        # If finishing a climb while high up on the wall, hop/drop down gently under gravity
+        if was_climbing_high:
+            hop_vx = -95.0 if self.fsm.facing_right else 95.0
+            self.physics.start_fall(self._pos_y, vx=hop_vx, vy=-80.0)
+            self.fsm.is_falling = True
 
     def _on_tick(self) -> None:
         now = time.monotonic()
@@ -251,7 +330,7 @@ class DesktopPetWindow(QWidget):
                 self._collar_lerp_t = min(1.0, self._collar_lerp_t + dt * 10.0)
                 collar_x = self.width() * self.pack.collar_anchor[0]
                 collar_y = self.height() * self.pack.collar_anchor[1]
-                t = 1.0 - (1.0 - self._collar_lerp_t) ** 3  # Ease-out cubic
+                t = 1.0 - (1.0 - self._collar_lerp_t) ** 3
                 cur_ox = self._drag_start_offset.x() + (collar_x - self._drag_start_offset.x()) * t
                 cur_oy = self._drag_start_offset.y() + (collar_y - self._drag_start_offset.y()) * t
                 self._drag_offset = QPointF(cur_ox, cur_oy)
@@ -261,16 +340,17 @@ class DesktopPetWindow(QWidget):
                 self._commit_position()
             return
 
+        bounds = self._current_bounds()
+
         # Gravity fall physics
         if self.physics.is_falling:
-            bounds = self._current_bounds()
             step = self.physics.step(
                 self._pos_x,
                 self._pos_y,
                 dt,
                 self.width(),
                 self.height(),
-                self.pack.baseline_ratio,
+                self.current_baseline_ratio,
                 bounds,
             )
             self._pos_x = step.x
@@ -281,31 +361,52 @@ class DesktopPetWindow(QWidget):
                 self._save_position()
             return
 
+        # Climbing vertically along the left or right screen edge
+        if self.fsm.is_climbing:
+            climb_speed = self.fsm.current_spec.climb_speed * self.settings.walk_speed_multiplier
+            direction = -1.0 if self.fsm.climb_up else 1.0
+            min_y = float(bounds.top + 16)
+            max_y = float(bounds.ground_window_y(self.height(), self.current_baseline_ratio))
+            next_y = self._pos_y + direction * climb_speed * dt
+            if next_y <= min_y:
+                next_y = min_y
+                self.fsm.climb_up = False
+            elif next_y >= max_y:
+                next_y = max_y
+                self.fsm.climb_up = True
+
+            self._pos_y = next_y
+            # Keep tightly anchored to the climbed screen edge
+            self._pos_x = float(bounds.right - self.width() + 1) if self.fsm.facing_right else float(bounds.left)
+            self._commit_position()
+
         # Autonomous walking along the taskbar
-        if self.fsm.is_walking:
-            bounds = self._current_bounds()
+        elif self.fsm.is_walking:
             speed = self.pack.walk_speed * self.settings.walk_speed_multiplier
             direction = 1.0 if self.fsm.facing_right else -1.0
             next_x = self._pos_x + direction * speed * dt
             min_x = float(bounds.left)
             max_x = float(max(bounds.left, bounds.right - self.width()))
 
-            if next_x <= min_x:
-                next_x = min_x
-                self.fsm.reverse_direction()
+            hit_left = next_x <= min_x
+            hit_right = next_x >= max_x
+            if hit_left or hit_right:
+                self._pos_x = min_x if hit_left else max_x
+                edge_transition = self.fsm.on_reach_screen_edge(at_right_edge=hit_right)
+                if edge_transition is not None:
+                    self._apply_transition(edge_transition)
+                    return
                 self._sync_animation(reset_frame=False)
-            elif next_x >= max_x:
-                next_x = max_x
-                self.fsm.reverse_direction()
-                self._sync_animation(reset_frame=False)
+            else:
+                self._pos_x = next_x
 
-            self._pos_x = next_x
             if self.settings.gravity_enabled:
-                self._pos_y = float(bounds.ground_window_y(self.height(), self.pack.baseline_ratio))
+                self._pos_y = float(bounds.ground_window_y(self.height(), self.current_baseline_ratio))
             self._commit_position()
 
-        # Autonomous behavior timer
-        transition = self.fsm.tick(dt)
+        # Autonomous / temporary reaction behavior timer
+        near_edge = self._detect_near_edge(bounds)
+        transition = self.fsm.tick(dt, near_edge=near_edge)
         if transition is not None:
             self._apply_transition(transition)
 
@@ -357,7 +458,20 @@ class DesktopPetWindow(QWidget):
 
         if was_dragging:
             bounds = self._current_bounds()
-            ground_y = float(bounds.ground_window_y(self.height(), self.pack.baseline_ratio))
+            ground_y = float(bounds.ground_window_y(self.height(), self.current_baseline_ratio))
+            near_edge = self._detect_near_edge(bounds)
+
+            # Grab onto the screen wall and climb if released right against the left/right edge above ground
+            if (
+                near_edge in ("left", "right")
+                and "climb" in self.pack.actions
+                and not self.fsm.is_in_task_mode
+                and self._pos_y < ground_y - 30.0
+            ):
+                self._apply_transition(self.fsm.begin_climb(on_right_edge=(near_edge == "right"), grabbed=True))
+                event.accept()
+                return
+
             should_fall = self.settings.gravity_enabled and self._pos_y < ground_y - 2.0
             if should_fall:
                 vx, vy = self.physics.compute_throw_velocity()
@@ -371,9 +485,10 @@ class DesktopPetWindow(QWidget):
                 self._apply_transition(self.fsm.end_drag(will_fall=False))
                 self._save_position()
         else:
-            # Short click -> poke reaction
+            # Short click -> head-pat ('pet') or contextual poke reaction
+            prev_action = self.fsm.current_action
             transition = self.fsm.on_poke()
-            self._apply_transition(transition, reset_frame=(transition.action != self.fsm.current_action))
+            self._apply_transition(transition, reset_frame=(transition.action != prev_action))
 
         event.accept()
 
@@ -385,7 +500,7 @@ class DesktopPetWindow(QWidget):
             event.accept()
 
     # ------------------------------------------------------------------
-    # Speech Bubble & Pomodoro Handlers
+    # Speech Bubble, Tasks & Pomodoro Handlers
     # ------------------------------------------------------------------
     def say(self, text: str, *, force: bool = False) -> None:
         if not text:
@@ -397,6 +512,22 @@ class DesktopPetWindow(QWidget):
         duration_ms = int(round(self.settings.bubble_duration_sec * 1000))
         self.bubble.show_message(text, duration_ms=duration_ms)
         self.bubble.reposition_above(self.frameGeometry(), self._current_screen_rect())
+
+    def set_active_tasks(self, count: int, label: str = "") -> None:
+        """Set active parallel task count (0=idle, 1=task_1, 2=task_2, 3+=task_3)."""
+        self.physics.stop()
+        clean_count = max(0, int(count))
+        self.task_bridge.sync_state(clean_count, label)
+        transition = self.fsm.set_active_tasks(clean_count, label)
+        if transition is not None:
+            self._apply_transition(transition)
+        self.tray_manager.refresh_tooltip(self.pomodoro.tracker.status_text())
+
+    def _on_external_tasks_updated(self, count: int, label: str) -> None:
+        transition = self.fsm.set_active_tasks(count, label)
+        if transition is not None:
+            self._apply_transition(transition)
+        self.tray_manager.refresh_tooltip(self.pomodoro.tracker.status_text())
 
     def start_pomodoro(self) -> None:
         self.pomodoro.start()
@@ -411,8 +542,9 @@ class DesktopPetWindow(QWidget):
 
     def _on_pomodoro_work_finished(self) -> None:
         line = self.pack.pick_event_dialogue("pomodoro_work_done") or "专注时间结束啦！起来休息一下吧～"
-        celebrate = "eat" if "eat" in self.pack.actions else "idle"
-        self._apply_transition(self.fsm.set_manual_action(celebrate, lock=False))
+        if not self.fsm.is_in_task_mode:
+            celebrate = "eat" if "eat" in self.pack.actions else "idle"
+            self._apply_transition(self.fsm.set_manual_action(celebrate, lock=False))
         self.say(line, force=True)
         self.tray_manager.notify("🍅 番茄钟专注结束", line)
 
@@ -431,7 +563,14 @@ class DesktopPetWindow(QWidget):
     # ------------------------------------------------------------------
     def trigger_manual_action(self, action_name: str) -> None:
         self.physics.stop()
-        self._apply_transition(self.fsm.set_manual_action(action_name, lock=False))
+        transition = self.fsm.set_manual_action(
+            action_name,
+            lock=False,
+            prefer_right_edge=self._prefer_right_edge(),
+        )
+        self.task_bridge.sync_state(self.fsm.active_tasks, self.fsm.active_task_label)
+        self._apply_transition(transition)
+        self.tray_manager.refresh_tooltip(self.pomodoro.tracker.status_text())
 
     def toggle_lock_action(self) -> None:
         locked = self.fsm.toggle_lock_current()
@@ -443,7 +582,11 @@ class DesktopPetWindow(QWidget):
     def set_scale(self, scale: float) -> None:
         self.settings.scale = scale
         self.settings.clamp()
-        self._apply_target_size(anchor_feet=True)
+        snap = None
+        if self.fsm.is_climbing or self.fsm.is_edge_peeking:
+            snap = "right" if self.fsm.facing_right else "left"
+        self._sync_window_size(anchor_feet=True, snap_edge=snap)
+        self._sync_animation(reset_frame=False)
         self._save_settings()
 
     def toggle_auto_behavior(self) -> None:
@@ -453,7 +596,7 @@ class DesktopPetWindow(QWidget):
 
     def toggle_gravity(self) -> None:
         self.settings.gravity_enabled = not self.settings.gravity_enabled
-        if self.settings.gravity_enabled:
+        if self.settings.gravity_enabled and not self.fsm.is_climbing:
             self.snap_to_taskbar()
         self._save_settings()
 
@@ -482,9 +625,11 @@ class DesktopPetWindow(QWidget):
 
     def snap_to_taskbar(self) -> None:
         self.physics.stop()
+        if self.fsm.is_climbing:
+            self._apply_transition(self.fsm.set_manual_action("idle", lock=False))
         bounds = self._current_bounds()
         self._pos_x = bounds.clamp_x(self._pos_x, self.width())
-        self._pos_y = float(bounds.ground_window_y(self.height(), self.pack.baseline_ratio))
+        self._pos_y = float(bounds.ground_window_y(self.height(), self.current_baseline_ratio))
         self._commit_position()
         self._save_position()
 
@@ -495,7 +640,6 @@ class DesktopPetWindow(QWidget):
         self.settings.character_id = pack_id
         self.sprite_cache = SpriteFrameCache(self.pack)
         self.setWindowTitle(f"Konata Desktop Pet — {self.pack.name}")
-        self._apply_target_size(anchor_feet=True)
         self._apply_transition(self.fsm.set_pack(self.pack))
         self.tray_manager.refresh_icon()
         self.tray_manager.refresh_tooltip(self.pomodoro.tracker.status_text())
@@ -507,6 +651,7 @@ class DesktopPetWindow(QWidget):
             self.pack = self.packs[self.pack.id]
             self.sprite_cache = SpriteFrameCache(self.pack)
             self.fsm.pack = self.pack
+            self._sync_window_size(anchor_feet=True)
             self._sync_animation(reset_frame=False)
         self.say(f"重新扫描完成！当前共有 {len(self.packs)} 个角色包，{len(self.pack.actions)} 个动作～")
 
@@ -539,16 +684,21 @@ class DesktopPetWindow(QWidget):
             stretch_enabled=new_settings.stretch_reminder_enabled,
             stretch_minutes=new_settings.stretch_reminder_min,
         )
+        self.task_bridge.reconfigure(
+            http_enabled=new_settings.task_api_enabled,
+            http_port=new_settings.task_api_port,
+        )
 
         if not new_settings.show_bubbles:
             self.bubble.hide_immediately()
         if new_settings.character_id != old_char and new_settings.character_id in self.packs:
             self.switch_character(new_settings.character_id)
         if abs(new_settings.scale - old_scale) > 1e-3:
-            self._apply_target_size(anchor_feet=True)
+            self._sync_window_size(anchor_feet=True)
+            self._sync_animation(reset_frame=False)
         if new_settings.always_on_top != old_top:
             self._apply_window_flags(show_again=self.isVisible())
-        if new_settings.gravity_enabled:
+        if new_settings.gravity_enabled and not self.fsm.is_climbing:
             self.snap_to_taskbar()
 
         self._save_settings()
@@ -571,11 +721,13 @@ class DesktopPetWindow(QWidget):
 
     def quit_application(self) -> None:
         self._save_position()
+        self.task_bridge.stop_http_server()
         self.bubble.hide_immediately()
         self.tray_manager.tray.hide()
         QApplication.quit()
 
     def closeEvent(self, event) -> None:  # noqa: N802
         self._save_position()
+        self.task_bridge.stop_http_server()
         self.bubble.hide_immediately()
         super().closeEvent(event)

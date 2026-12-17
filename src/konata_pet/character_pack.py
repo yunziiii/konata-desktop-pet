@@ -28,6 +28,10 @@ class ActionSpec:
     movable: bool = False
     facing: str = "right"  # "right", "left", or "none"
     anchor: str = "bottom"  # "bottom" or "collar"
+    edge_mode: str = "none"  # "none", "climb", or "peek"
+    climb_speed: float = 56.0
+    baseline_ratio: float | None = None  # Optional per-action override
+    task_level: int = 0  # 0 = normal, >=1 = maps to active task count
     frames_dir: str | None = None
     sprite_sheet: str | None = None
     frame_count: int = 0
@@ -58,6 +62,36 @@ class CharacterPack:
     actions: dict[str, ActionSpec] = field(default_factory=dict)
     events: dict[str, list[str]] = field(default_factory=dict)
 
+    def baseline_for(self, action_name: str) -> float:
+        """Return effective foot baseline ratio for a given action."""
+        spec = self.actions.get(action_name)
+        if spec and spec.baseline_ratio is not None:
+            return spec.baseline_ratio
+        return self.baseline_ratio
+
+    def action_for_task_count(self, active_tasks: int) -> str | None:
+        """Return the action name matching active_tasks (e.g. 1->task_1, 2->task_2, 3+->task_3)."""
+        if active_tasks <= 0:
+            return None
+        task_specs = sorted(
+            (spec for spec in self.actions.values() if spec.task_level > 0),
+            key=lambda s: s.task_level,
+        )
+        if not task_specs:
+            return None
+        matched = task_specs[0]
+        for spec in task_specs:
+            if spec.task_level <= active_tasks:
+                matched = spec
+        return matched.name
+
+    def task_actions(self) -> list[ActionSpec]:
+        """Return all task-workload actions sorted by task_level."""
+        return sorted(
+            (spec for spec in self.actions.values() if spec.task_level > 0),
+            key=lambda s: s.task_level,
+        )
+
     def resolve_frame_paths(self, action_name: str) -> list[Path]:
         """Return ordered frame image paths for an action backed by a directory."""
         spec = self.actions[action_name]
@@ -87,10 +121,10 @@ class CharacterPack:
         ]
 
     def selectable_actions(self) -> list[ActionSpec]:
-        """Return actions suitable for manual selection in the user menu."""
+        """Return non-drag actions suitable for manual selection in the user menu."""
         return [
             spec for spec in self.actions.values()
-            if spec.name != "drag"
+            if spec.name != "drag" and spec.task_level == 0
         ]
 
     def pick_dialogue(self, action_name: str, rng: random.Random | None = None) -> str | None:
@@ -124,6 +158,7 @@ class CharacterPack:
         actions: dict[str, ActionSpec] = {}
         raw_actions: dict[str, Any] = raw.get("actions", {})
         for action_name, cfg in raw_actions.items():
+            baseline_override = cfg.get("baseline_ratio")
             spec = ActionSpec(
                 name=action_name,
                 label=str(cfg.get("label", action_name)),
@@ -135,12 +170,15 @@ class CharacterPack:
                 movable=bool(cfg.get("movable", action_name == "walk")),
                 facing=str(cfg.get("facing", raw.get("default_facing", "right"))),
                 anchor=str(cfg.get("anchor", "collar" if action_name == "drag" else "bottom")),
+                edge_mode=str(cfg.get("edge_mode", "none")),
+                climb_speed=float(cfg.get("climb_speed", 56.0)),
+                baseline_ratio=float(baseline_override) if baseline_override is not None else None,
+                task_level=int(cfg.get("task_level", 0)),
                 frames_dir=cfg.get("frames_dir"),
                 sprite_sheet=cfg.get("sprite_sheet"),
                 frame_count=int(cfg.get("frame_count", 0)),
                 dialogues=tuple(str(d) for d in cfg.get("dialogues", [])),
             )
-            # Only register actions that actually have assets on disk
             has_frames = bool(
                 spec.frames_dir
                 and (pack_dir / spec.frames_dir).is_dir()
@@ -202,7 +240,6 @@ class CharacterPack:
 
 def builtin_characters_dir() -> Path:
     """Resolve the repository's built-in assets/characters directory."""
-    # Works whether launched from repo root (`src/konata_pet`) or installed editable.
     pkg_dir = Path(__file__).resolve().parent
     candidates = [
         pkg_dir.parent.parent / "assets" / "characters",
@@ -235,13 +272,12 @@ def discover_character_packs(search_dirs: list[Path] | None = None) -> dict[str,
 
 
 class SpriteFrameCache:
-    """Loads, slices, scales, and mirrors QPixmaps for a CharacterPack."""
+    """Loads, slices, scales-by-height (preserving aspect ratio), and mirrors QPixmaps."""
 
     def __init__(self, pack: CharacterPack) -> None:
         self.pack = pack
-        # Key: (action_name, target_size, flipped) -> list[QPixmap]
+        # Key: (action_name, target_height, flipped) -> list[QPixmap]
         self._cache: dict[tuple[str, int, bool], list[QPixmap]] = {}
-        # Raw unscaled frames: action_name -> list[QPixmap]
         self._raw_frames: dict[str, list[QPixmap]] = {}
 
     def clear(self) -> None:
@@ -270,7 +306,6 @@ class SpriteFrameCache:
                 if not sheet.isNull():
                     count = spec.frame_count
                     if count <= 0:
-                        # Infer square horizontal strip count (e.g., 4096x512 -> 8)
                         count = max(1, sheet.width() // max(1, sheet.height()))
                     frame_w = sheet.width() // count
                     frame_h = sheet.height()
@@ -280,9 +315,9 @@ class SpriteFrameCache:
         self._raw_frames[action_name] = frames
         return frames
 
-    def get_frames(self, action_name: str, target_size: int, flipped: bool = False) -> list[QPixmap]:
-        """Return scaled (and optionally horizontally mirrored) QPixmaps for an action."""
-        key = (action_name, target_size, flipped)
+    def get_frames(self, action_name: str, target_height: int, flipped: bool = False) -> list[QPixmap]:
+        """Return height-scaled (preserving wide frames like 640x512) QPixmaps."""
+        key = (action_name, target_height, flipped)
         if key in self._cache:
             return self._cache[key]
 
@@ -294,10 +329,8 @@ class SpriteFrameCache:
         flip_transform = QTransform().scale(-1.0, 1.0)
 
         for pm in raw:
-            scaled = pm.scaled(
-                target_size,
-                target_size,
-                Qt.AspectRatioMode.KeepAspectRatio,
+            scaled = pm.scaledToHeight(
+                target_height,
                 Qt.TransformationMode.SmoothTransformation,
             )
             if flipped:
@@ -306,6 +339,13 @@ class SpriteFrameCache:
 
         self._cache[key] = result
         return result
+
+    def get_frame_size(self, action_name: str, target_height: int) -> tuple[int, int]:
+        """Return scaled (width, height) for the given action at target_height."""
+        frames = self.get_frames(action_name, target_height, flipped=False)
+        if frames:
+            return (frames[0].width(), frames[0].height())
+        return (target_height, target_height)
 
     def get_icon_pixmap(self, size: int = 64) -> QPixmap:
         """Return a representative pixmap for tray/window icon."""

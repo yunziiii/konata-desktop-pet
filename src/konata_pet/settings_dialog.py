@@ -26,7 +26,7 @@ from .config import PetSettings
 
 
 class SettingsDialog(QDialog):
-    """Clean settings window for appearance, behavior, and Pomodoro timers."""
+    """Clean settings window for appearance, behavior, tasks API, and Pomodoro timers."""
 
     def __init__(
         self,
@@ -37,7 +37,7 @@ class SettingsDialog(QDialog):
     ) -> None:
         super().__init__(parent)
         self.setWindowTitle("桌宠偏好设置 — Konata Desktop Pet")
-        self.setMinimumWidth(420)
+        self.setMinimumWidth(440)
         self._packs = packs
         self._result_settings = PetSettings(**settings.__dict__)
 
@@ -96,7 +96,7 @@ class SettingsDialog(QDialog):
         behavior_group = QGroupBox("行为与物理")
         beh_form = QFormLayout(behavior_group)
 
-        self.auto_behavior_chk = QCheckBox("启用自主行为（自动散步、玩掌机、吃零食、打瞌睡）")
+        self.auto_behavior_chk = QCheckBox("启用自主行为（散步、爬墙、靠边偷玩、玩掌机、吃零食、打瞌睡）")
         self.auto_behavior_chk.setChecked(settings.auto_behavior)
         beh_form.addRow("", self.auto_behavior_chk)
 
@@ -113,7 +113,7 @@ class SettingsDialog(QDialog):
         self.speed_slider.valueChanged.connect(lambda v: self.speed_label.setText(f"{v}%"))
         speed_row.addWidget(self.speed_slider, stretch=1)
         speed_row.addWidget(self.speed_label)
-        beh_form.addRow("散步速度：", speed_row)
+        beh_form.addRow("移动 / 爬墙速度：", speed_row)
 
         root.addWidget(behavior_group)
 
@@ -145,6 +145,21 @@ class SettingsDialog(QDialog):
 
         root.addWidget(timer_group)
 
+        # --- External Task Bridge Group ---
+        task_group = QGroupBox("外部任务状态联动（如 agy / 脚本）")
+        task_form = QFormLayout(task_group)
+
+        self.task_api_chk = QCheckBox("开启本地 HTTP 接口（127.0.0.1，用于同步 1/2/3+ 并行任务状态）")
+        self.task_api_chk.setChecked(settings.task_api_enabled)
+        task_form.addRow("", self.task_api_chk)
+
+        self.task_port_spin = QSpinBox()
+        self.task_port_spin.setRange(1024, 65535)
+        self.task_port_spin.setValue(settings.task_api_port)
+        task_form.addRow("监听端口：", self.task_port_spin)
+
+        root.addWidget(task_group)
+
         # --- Buttons ---
         buttons = QDialogButtonBox(
             QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel
@@ -172,5 +187,7 @@ class SettingsDialog(QDialog):
         s.pomodoro_break_min = int(self.break_min_spin.value())
         s.stretch_reminder_enabled = self.stretch_chk.isChecked()
         s.stretch_reminder_min = int(self.stretch_min_spin.value())
+        s.task_api_enabled = self.task_api_chk.isChecked()
+        s.task_api_port = int(self.task_port_spin.value())
         s.clamp()
         return s

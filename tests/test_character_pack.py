@@ -1,4 +1,4 @@
-"""Tests for CharacterPack discovery, manifest parsing, and sprite sheet support."""
+"""Tests for CharacterPack discovery, manifest parsing, and task/edge metadata."""
 
 from __future__ import annotations
 
@@ -16,20 +16,45 @@ from konata_pet.character_pack import CharacterPack, builtin_characters_dir, dis
 
 
 class TestCharacterPack(unittest.TestCase):
-    def test_builtin_konata_pack_loads_all_six_actions(self) -> None:
+    def test_builtin_konata_pack_loads_all_twelve_actions(self) -> None:
         packs = discover_character_packs([builtin_characters_dir()])
         self.assertIn("konata_winter", packs)
 
         konata = packs["konata_winter"]
         self.assertEqual(konata.name, "泉此方（冬装）")
-        for action in ("idle", "walk", "drag", "gaming", "sleep", "eat"):
+
+        expected_counts = {
+            "idle": 8,
+            "walk": 8,
+            "drag": 8,
+            "gaming": 8,
+            "sleep": 8,
+            "eat": 8,
+            "pet": 8,
+            "climb": 8,
+            "edge_peek": 8,
+            "task_1": 8,
+            "task_2": 8,
+            "task_3": 12,
+        }
+        for action, count in expected_counts.items():
             self.assertIn(action, konata.actions)
             frames = konata.resolve_frame_paths(action)
-            self.assertEqual(len(frames), 8, f"Expected 8 frames for {action}")
+            self.assertEqual(len(frames), count, f"Expected {count} frames for {action}")
 
         self.assertNotIn("drag", [a.name for a in konata.autonomous_actions()])
         self.assertTrue(konata.actions["walk"].movable)
         self.assertEqual(konata.actions["drag"].anchor, "collar")
+        self.assertEqual(konata.actions["climb"].edge_mode, "climb")
+        self.assertEqual(konata.actions["edge_peek"].edge_mode, "peek")
+
+        # Task level mapping (0 -> None, 1 -> task_1, 2 -> task_2, 3/5 -> task_3)
+        self.assertIsNone(konata.action_for_task_count(0))
+        self.assertEqual(konata.action_for_task_count(1), "task_1")
+        self.assertEqual(konata.action_for_task_count(2), "task_2")
+        self.assertEqual(konata.action_for_task_count(3), "task_3")
+        self.assertEqual(konata.action_for_task_count(7), "task_3")
+        self.assertAlmostEqual(konata.baseline_for("task_3"), 0.9609375)
 
     def test_auto_discovers_extra_frames_folder(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -37,7 +62,6 @@ class TestCharacterPack(unittest.TestCase):
             (pack_dir / "frames" / "idle").mkdir(parents=True)
             (pack_dir / "frames" / "dance").mkdir(parents=True)
 
-            # Minimal valid 1x1 PNG header bytes
             png_bytes = (
                 b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01"
                 b"\x08\x06\x00\x00\x00\x1f\x15\xc4\x89\x00\x00\x00\nIDATx\x9cc\x00\x01"

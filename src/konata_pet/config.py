@@ -18,6 +18,11 @@ def default_config_path() -> Path:
     return default_config_dir() / "settings.json"
 
 
+def default_tasks_file_path() -> Path:
+    """Return the JSON status file path watched for external active task updates."""
+    return default_config_dir() / "tasks.json"
+
+
 def user_characters_dir() -> Path:
     """Return the optional user-level directory for custom character packs."""
     return default_config_dir() / "characters"
@@ -39,6 +44,8 @@ class PetSettings:
     pomodoro_break_min: int = 5
     stretch_reminder_enabled: bool = False
     stretch_reminder_min: int = 45
+    task_api_enabled: bool = True
+    task_api_port: int = 17823
     last_x: int | None = None
     last_y: int | None = None
 
@@ -50,6 +57,7 @@ class PetSettings:
         self.pomodoro_work_min = max(1, min(180, int(self.pomodoro_work_min)))
         self.pomodoro_break_min = max(1, min(60, int(self.pomodoro_break_min)))
         self.stretch_reminder_min = max(5, min(240, int(self.stretch_reminder_min)))
+        self.task_api_port = max(1024, min(65535, int(self.task_api_port)))
 
     @classmethod
     def load(cls, path: Path | None = None) -> "PetSettings":

@@ -26,6 +26,8 @@ def build_pet_menu(window: "DesktopPetWindow", parent=None) -> QMenu:
 
     # Header (disabled info item)
     header_text = f"✨ {window.pack.name}"
+    if window.fsm.active_tasks > 0:
+        header_text += f"  |  ⚡ {window.fsm.active_tasks} 任务"
     pomo_tracker = window.pomodoro.tracker
     if pomo_tracker.is_running:
         header_text += f"  |  🍅 {pomo_tracker.status_text()}"
@@ -38,18 +40,79 @@ def build_pet_menu(window: "DesktopPetWindow", parent=None) -> QMenu:
     actions_menu = menu.addMenu("🎭 切换动作")
     action_group = QActionGroup(actions_menu)
     action_group.setExclusive(True)
-    for spec in window.pack.selectable_actions():
+
+    normal_specs = [s for s in window.pack.selectable_actions() if s.edge_mode == "none" and s.name != "pet"]
+    special_specs = [s for s in window.pack.selectable_actions() if s.edge_mode != "none" or s.name == "pet"]
+
+    for spec in normal_specs:
         act = QAction(spec.label, actions_menu, checkable=True)
         act.setChecked(window.fsm.current_action == spec.name)
         act.triggered.connect(lambda checked=False, name=spec.name: window.trigger_manual_action(name))
         action_group.addAction(act)
         actions_menu.addAction(act)
 
+    if special_specs:
+        actions_menu.addSeparator()
+        for spec in special_specs:
+            act = QAction(spec.label, actions_menu, checkable=True)
+            act.setChecked(window.fsm.current_action == spec.name)
+            act.triggered.connect(lambda checked=False, name=spec.name: window.trigger_manual_action(name))
+            action_group.addAction(act)
+            actions_menu.addAction(act)
+
     actions_menu.addSeparator()
     lock_act = QAction("🔒 锁定当前动作", actions_menu, checkable=True)
     lock_act.setChecked(window.fsm.locked_action is not None)
     lock_act.triggered.connect(window.toggle_lock_action)
     actions_menu.addAction(lock_act)
+
+    # --- Parallel Tasks Workload Submenu ---
+    task_specs = window.pack.task_actions()
+    if task_specs:
+        task_menu = menu.addMenu("⚡ 并行任务状态")
+        cur_tasks = window.fsm.active_tasks
+        status_label = f"当前并行任务：{cur_tasks} 个" if cur_tasks > 0 else "当前状态：空闲（日常行为）"
+        t_status = QAction(status_label, task_menu)
+        t_status.setEnabled(False)
+        task_menu.addAction(t_status)
+        task_menu.addSeparator()
+
+        task_group = QActionGroup(task_menu)
+        task_group.setExclusive(True)
+
+        idle_task_act = QAction("0 · 空闲（恢复日常行为）", task_menu, checkable=True)
+        idle_task_act.setChecked(cur_tasks == 0)
+        idle_task_act.triggered.connect(lambda checked=False: window.set_active_tasks(0))
+        task_group.addAction(idle_task_act)
+        task_menu.addAction(idle_task_act)
+
+        for idx, spec in enumerate(task_specs):
+            is_last = idx == len(task_specs) - 1
+            level = spec.task_level
+            checked = (cur_tasks >= level) if is_last else (cur_tasks == level)
+            prefix = f"{level}+" if is_last else str(level)
+            act = QAction(f"{prefix} · {spec.label}", task_menu, checkable=True)
+            act.setChecked(checked)
+            act.triggered.connect(lambda checked=False, lv=level: window.set_active_tasks(lv))
+            task_group.addAction(act)
+            task_menu.addAction(act)
+
+        task_menu.addSeparator()
+        inc_act = QAction("➕ 增加 1 个任务", task_menu)
+        inc_act.triggered.connect(lambda checked=False: window.set_active_tasks(window.fsm.active_tasks + 1))
+        task_menu.addAction(inc_act)
+
+        dec_act = QAction("➖ 减少 1 个任务", task_menu)
+        dec_act.setEnabled(cur_tasks > 0)
+        dec_act.triggered.connect(lambda checked=False: window.set_active_tasks(max(0, window.fsm.active_tasks - 1)))
+        task_menu.addAction(dec_act)
+
+        endpoint = window.task_bridge.endpoint_url
+        if endpoint:
+            task_menu.addSeparator()
+            api_info = QAction(f"🌐 本地接口：{endpoint}", task_menu)
+            api_info.setEnabled(False)
+            task_menu.addAction(api_info)
 
     # --- Pomodoro & Reminder Submenu ---
     pomo_menu = menu.addMenu("🍅 番茄钟 / 提醒")
@@ -172,7 +235,6 @@ class PetTrayManager:
         self.refresh_tooltip()
 
         self.tray.activated.connect(self._on_activated)
-        # Rebuild menu right before showing so checkmarks & Pomodoro countdown stay live
         placeholder = QMenu()
         placeholder.aboutToShow.connect(self._rebuild_tray_menu)
         self.tray.setContextMenu(placeholder)
@@ -185,6 +247,8 @@ class PetTrayManager:
 
     def refresh_tooltip(self, status_text: str | None = None) -> None:
         tip = f"Konata Desktop Pet — {self.window.pack.name}"
+        if self.window.fsm.active_tasks > 0:
+            tip += f"\n⚡ 并行任务：{self.window.fsm.active_tasks} 个"
         if status_text and status_text != "未开启":
             tip += f"\n🍅 番茄钟：{status_text}"
         self.tray.setToolTip(tip)
@@ -200,7 +264,6 @@ class PetTrayManager:
         fresh = build_pet_menu(self.window, self._menu)
         for action in fresh.actions():
             self._menu.addAction(action)
-        # Keep fresh menu alive as child of self._menu so submenu objects stay valid
         fresh.setParent(self._menu)
 
     def _on_activated(self, reason: QSystemTrayIcon.ActivationReason) -> None:

@@ -3,8 +3,8 @@
   "name": "泉此方（冬装）",
   "english_name": "Konata Izumi (Winter)",
   "series": "幸运星 / Lucky Star",
-  "version": "1.0.0",
-  "description": "冬装牛角扣大衣与鹅黄围巾造型的泉此方桌宠，4.5头身平涂动画风。",
+  "version": "1.1.0",
+  "description": "冬装牛角扣大衣与鹅黄围巾造型的泉此方桌宠，含 12 组 4.5 头身动画平涂风动作（日常、摸头、爬墙、靠边偷玩、1/2/3 并行任务状态）。",
   "default_size": 220,
   "baseline_ratio": 0.953125,
   "collar_anchor": [0.5, 0.36],
@@ -15,7 +15,7 @@
       "label": "待机发呆",
       "frames_dir": "frames/idle",
       "fps": 6,
-      "weight": 30,
+      "weight": 26,
       "min_duration": 4.0,
       "max_duration": 9.0,
       "autonomous": true,
@@ -32,7 +32,7 @@
       "label": "插兜散步",
       "frames_dir": "frames/walk",
       "fps": 10,
-      "weight": 26,
+      "weight": 24,
       "min_duration": 4.0,
       "max_duration": 9.0,
       "autonomous": true,
@@ -48,7 +48,7 @@
       "label": "盘腿玩掌机",
       "frames_dir": "frames/gaming",
       "fps": 6,
-      "weight": 20,
+      "weight": 18,
       "min_duration": 10.0,
       "max_duration": 22.0,
       "autonomous": true,
@@ -63,7 +63,7 @@
       "label": "吃巧克力螺",
       "frames_dir": "frames/eat",
       "fps": 6,
-      "weight": 14,
+      "weight": 12,
       "min_duration": 9.0,
       "max_duration": 16.0,
       "autonomous": true,
@@ -78,7 +78,7 @@
       "label": "抱膝打瞌睡",
       "frames_dir": "frames/sleep",
       "fps": 4,
-      "weight": 10,
+      "weight": 9,
       "min_duration": 14.0,
       "max_duration": 28.0,
       "autonomous": true,
@@ -88,6 +88,55 @@
         "唔嗯…昨晚通宵打游戏太困了…"
       ]
     },
+    "pet": {
+      "label": "摸头反应",
+      "frames_dir": "frames/pet",
+      "fps": 6,
+      "weight": 0,
+      "min_duration": 2.4,
+      "max_duration": 3.0,
+      "autonomous": false,
+      "facing": "none",
+      "dialogues": [
+        "诶嘿嘿…被摸头了～",
+        "呆毛会被压扁的啦～不过摸起来还挺舒服的！",
+        "唔喵～多摸两下说不定会欧气爆发哦！",
+        "好啦好啦，我乖乖待着就是了～"
+      ]
+    },
+    "climb": {
+      "label": "爬屏幕边缘",
+      "frames_dir": "frames/climb",
+      "fps": 8,
+      "weight": 6,
+      "min_duration": 6.0,
+      "max_duration": 13.0,
+      "autonomous": true,
+      "edge_mode": "climb",
+      "climb_speed": 58.0,
+      "facing": "right",
+      "dialogues": [
+        "嘿咻嘿咻…爬到屏幕上面看看风景！",
+        "别看我个子小，攀岩属性可是点满的哦！",
+        "抓稳边框！好像变成桌面忍者了～"
+      ]
+    },
+    "edge_peek": {
+      "label": "靠边偷玩",
+      "frames_dir": "frames/edge_peek",
+      "fps": 5,
+      "weight": 8,
+      "min_duration": 7.0,
+      "max_duration": 15.0,
+      "autonomous": true,
+      "edge_mode": "peek",
+      "facing": "right",
+      "dialogues": [
+        "躲在屏幕边偷偷摸鱼，应该不会被发现吧…",
+        "瞄一眼～你在认真写代码还是也在摸鱼呀？",
+        "呜哇！眼神对上了！我什么都没干哦～"
+      ]
+    },
     "drag": {
       "label": "拎衣领晃动",
       "frames_dir": "frames/drag",
@@ -95,11 +144,54 @@
       "weight": 0,
       "autonomous": false,
       "anchor": "collar",
+      "facing": "none",
       "dialogues": [
         "呜哇哇—别拎我后衣领啦！",
         "晃晕了晃晕了！放我下来呀～",
         "虽然我很轻，但也不是挂件哦！",
         "围巾要歪掉啦！"
+      ]
+    },
+    "task_1": {
+      "label": "单任务 (Switch)",
+      "frames_dir": "frames/task_1",
+      "fps": 6,
+      "weight": 0,
+      "autonomous": false,
+      "facing": "none",
+      "baseline_ratio": 0.9609375,
+      "task_level": 1,
+      "dialogues": [
+        "1 个后台任务进行中～我先拿 Switch 陪你等！",
+        "单线推进中，进度条快跑呀～"
+      ]
+    },
+    "task_2": {
+      "label": "双任务 (电脑+Switch)",
+      "frames_dir": "frames/task_2",
+      "fps": 6,
+      "weight": 0,
+      "autonomous": false,
+      "facing": "none",
+      "baseline_ratio": 0.9609375,
+      "task_level": 2,
+      "dialogues": [
+        "2 个任务并行中！电脑桌和 Switch 双开肝起来！",
+        "双线程推进中，左右开弓效率翻倍～"
+      ]
+    },
+    "task_3": {
+      "label": "三任务满载 (三开设备)",
+      "frames_dir": "frames/task_3",
+      "fps": 6,
+      "weight": 0,
+      "autonomous": false,
+      "facing": "none",
+      "baseline_ratio": 0.9609375,
+      "task_level": 3,
+      "dialogues": [
+        "3+ 任务满载！！电脑 + Switch + 大屏主机三开极限操作中！",
+        "火力全开！手速和 CPU 一起冒烟啦！"
       ]
     }
   },
@@ -119,6 +211,18 @@
     "poke_eat": [
       "不给不给，这最后一个巧克力螺是我的！",
       "吃东西的时候戳我容易噎到啦～"
+    ],
+    "poke_task": [
+      "正在帮你盯着任务进度呢，别急别急～",
+      "手头设备全开着呢！等跑完再陪你玩～"
+    ],
+    "tasks_all_done": [
+      "后台任务全部搞定啦！终于可以放松摸鱼咯～",
+      "任务清零！辛苦啦，来根巧克力螺庆祝一下吧～"
+    ],
+    "climb_grab": [
+      "抓到屏幕边缘啦！看我向上爬～",
+      "壁虎此方，启动！"
     ],
     "land_high": [
       "呜哇—好险好险，稳稳落地！",
