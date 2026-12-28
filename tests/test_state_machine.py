@@ -115,12 +115,22 @@ class TestBehaviorStateMachine(unittest.TestCase):
         self.assertEqual(t0.action, "idle")
         self.assertIsNotNone(t0.dialogue)
 
+    def test_celebration_thumbs_up_and_recovery(self) -> None:
+        t = self.fsm.trigger_celebration(dialogue="干得漂亮！", duration=2.0)
+        self.assertEqual(t.action, "thumbs_up")
+        self.assertEqual(t.dialogue, "干得漂亮！")
+
+        self.fsm.remaining_sec = 0.1
+        back = self.fsm.tick(0.2)
+        self.assertIsNotNone(back)
+        self.assertEqual(back.action, "idle")
+
     def test_double_click_cycles_actions(self) -> None:
         seen = set()
-        for _ in range(5):
+        for _ in range(8):
             t = self.fsm.on_double_click()
             seen.add(t.action)
-        self.assertEqual(seen, {"eat", "gaming", "walk", "edge_peek", "idle"})
+        self.assertEqual(seen, {"eat", "gaming", "read_manga", "homework", "thumbs_up", "walk", "edge_peek", "idle"})
 
 
 if __name__ == "__main__":

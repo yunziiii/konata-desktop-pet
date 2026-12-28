@@ -3,8 +3,8 @@
   "name": "泉此方（冬装）",
   "english_name": "Konata Izumi (Winter)",
   "series": "幸运星 / Lucky Star",
-  "version": "1.1.0",
-  "description": "冬装牛角扣大衣与鹅黄围巾造型的泉此方桌宠，含 12 组 4.5 头身动画平涂风动作（日常、摸头、爬墙、靠边偷玩、1/2/3 并行任务状态）。",
+  "version": "1.2.0",
+  "description": "冬装牛角扣大衣与鹅黄围巾造型的泉此方桌宠，含 15 组 4.5 头身动画平涂风动作（日常、看漫画、抄作业、点赞、摸头、爬墙、靠边偷玩、1/2/3 并行任务状态）。",
   "default_size": 220,
   "baseline_ratio": 0.953125,
   "collar_anchor": [0.5, 0.36],
@@ -86,6 +86,53 @@
         "Zzz…再睡五分钟…",
         "呼…限定特典…别跑…Zzz",
         "唔嗯…昨晚通宵打游戏太困了…"
+      ]
+    },
+    "read_manga": {
+      "label": "盘腿看漫画",
+      "frames_dir": "frames/read_manga",
+      "fps": 5,
+      "weight": 14,
+      "min_duration": 10.0,
+      "max_duration": 22.0,
+      "autonomous": true,
+      "facing": "none",
+      "dialogues": [
+        "这卷单行本的展开也太神了吧！",
+        "嘿嘿，实体书翻页的手感果然无可替代～",
+        "买了三本：一本收藏、一本传教、一本现在看！",
+        "别剧透别剧透，我马上看到高潮部分了！"
+      ]
+    },
+    "homework": {
+      "label": "托腮抄作业",
+      "frames_dir": "frames/homework",
+      "fps": 5,
+      "weight": 11,
+      "min_duration": 10.0,
+      "max_duration": 20.0,
+      "autonomous": true,
+      "facing": "none",
+      "dialogues": [
+        "嗯…这道题的解法果然还是明天早上借小镜的笔记本吧…",
+        "抄作业也是门技术活，不能连名字都照抄哦～",
+        "托腮思考中…思路暂时离家出走啦！",
+        "陪你一起专注干活中，我也在认真补作业哦！"
+      ]
+    },
+    "thumbs_up": {
+      "label": "眯眼点赞",
+      "frames_dir": "frames/thumbs_up",
+      "fps": 6,
+      "weight": 5,
+      "min_duration": 3.0,
+      "max_duration": 5.0,
+      "autonomous": true,
+      "facing": "none",
+      "dialogues": [
+        "Nice！干得漂亮，给你点个大大的赞～",
+        "不愧是你，这波操作我给满分！",
+        "今日份夸夸已送达，继续保持哦！"
       ]
     },
     "pet": {
@@ -211,6 +258,14 @@
     "poke_eat": [
       "不给不给，这最后一个巧克力螺是我的！",
       "吃东西的时候戳我容易噎到啦～"
+    ],
+    "poke_read_manga": [
+      "嘘—刚看到神回呢，等我翻完这页！",
+      "要一起看吗？这本超好看的哦～"
+    ],
+    "poke_homework": [
+      "呜哇别看别看，这道题我是正经在思考的！",
+      "你也在忙吗？那我们比比谁先写完～"
     ],
     "poke_task": [
       "正在帮你盯着任务进度呢，别急别急～",

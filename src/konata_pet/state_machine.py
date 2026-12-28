@@ -358,12 +358,12 @@ class BehaviorStateMachine:
                 dialogue=dialogue,
             )
 
-        # Trigger adorable head-pat reaction animation when available & not climbing/locked
+        # Trigger adorable head-pat reaction animation when available & not busy/locked
         if (
             "pet" in self.pack.actions
             and self.locked_action is None
             and not self.is_climbing
-            and self.current_action not in ("gaming", "eat")
+            and self.current_action not in ("gaming", "eat", "read_manga", "homework")
         ):
             dialogue = self.pack.pick_dialogue("pet", self.rng)
             return self._enter_action("pet", dialogue=dialogue, temporary_reaction=True)
@@ -379,11 +379,24 @@ class BehaviorStateMachine:
             dialogue=dialogue,
         )
 
+    def trigger_celebration(self, dialogue: str | None = None, duration: float = 4.0) -> StateTransition:
+        """Play a temporary thumbs-up celebration reaction (e.g. task/Pomodoro done)."""
+        self.is_dragging = False
+        self.is_falling = False
+        action = "thumbs_up" if "thumbs_up" in self.pack.actions else (
+            "idle" if "idle" in self.pack.actions else next(iter(self.pack.actions))
+        )
+        line = dialogue or self.pack.pick_dialogue(action, self.rng)
+        return self._enter_action(action, duration=duration, dialogue=line, temporary_reaction=(action == "thumbs_up"))
+
     def on_double_click(self) -> StateTransition:
         """Cycle through fun signature actions on double-click."""
         if self.is_in_task_mode:
             return self.on_poke()
-        cycle = [a for a in ("eat", "gaming", "walk", "edge_peek", "idle") if a in self.pack.actions]
+        cycle = [
+            a for a in ("eat", "gaming", "read_manga", "homework", "thumbs_up", "walk", "edge_peek", "idle")
+            if a in self.pack.actions
+        ]
         if not cycle:
             return self.on_poke()
         if self.current_action in cycle:

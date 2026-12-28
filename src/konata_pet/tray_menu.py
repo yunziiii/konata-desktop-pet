@@ -43,8 +43,9 @@ def build_pet_menu(window: "DesktopPetWindow", parent=None) -> QMenu:
     action_group = QActionGroup(actions_menu)
     action_group.setExclusive(True)
 
-    normal_specs = [s for s in window.pack.selectable_actions() if s.edge_mode == "none" and s.name != "pet"]
-    special_specs = [s for s in window.pack.selectable_actions() if s.edge_mode != "none" or s.name == "pet"]
+    special_names = {"pet", "thumbs_up"}
+    normal_specs = [s for s in window.pack.selectable_actions() if s.edge_mode == "none" and s.name not in special_names]
+    special_specs = [s for s in window.pack.selectable_actions() if s.edge_mode != "none" or s.name in special_names]
 
     for spec in normal_specs:
         act = QAction(spec.label, actions_menu, checkable=True)

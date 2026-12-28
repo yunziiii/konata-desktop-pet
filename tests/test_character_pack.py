@@ -16,7 +16,7 @@ from konata_pet.character_pack import CharacterPack, builtin_characters_dir, dis
 
 
 class TestCharacterPack(unittest.TestCase):
-    def test_builtin_konata_pack_loads_all_twelve_actions(self) -> None:
+    def test_builtin_konata_pack_loads_all_fifteen_actions(self) -> None:
         packs = discover_character_packs([builtin_characters_dir()])
         self.assertIn("konata_winter", packs)
 
@@ -30,6 +30,9 @@ class TestCharacterPack(unittest.TestCase):
             "gaming": 8,
             "sleep": 8,
             "eat": 8,
+            "read_manga": 8,
+            "homework": 8,
+            "thumbs_up": 8,
             "pet": 8,
             "climb": 8,
             "edge_peek": 8,

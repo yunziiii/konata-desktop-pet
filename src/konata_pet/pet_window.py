@@ -621,12 +621,19 @@ class DesktopPetWindow(QWidget):
                 if transition is not None:
                     if last_ev.get("error"):
                         transition.dialogue = "任务停下来了，好像遇到报错了哦，快去看看日志～"
-                    elif int(last_ev.get("tool_count") or 0) >= self.BIG_JOB_TOOLS:
-                        steps = int(last_ev.get("tool_count") or 0)
-                        ws = str(last_ev.get("workspace") or "Antigravity")
-                        transition.dialogue = f"大工程搞定啦！[{ws}] 跑了 {steps} 步工具，辛苦咯～"
-                        self.tray_manager.notify("✨ Antigravity 任务完成", transition.dialogue)
-                    self._apply_transition(transition)
+                        self._apply_transition(transition)
+                    else:
+                        if int(last_ev.get("tool_count") or 0) >= self.BIG_JOB_TOOLS:
+                            steps = int(last_ev.get("tool_count") or 0)
+                            ws = str(last_ev.get("workspace") or "Antigravity")
+                            celebrate_line = f"大工程搞定啦！[{ws}] 跑了 {steps} 步工具，给你点个大大的赞～"
+                            self.tray_manager.notify("✨ Antigravity 任务完成", celebrate_line)
+                        else:
+                            celebrate_line = transition.dialogue
+                        if self.fsm.locked_action is None and "thumbs_up" in self.pack.actions:
+                            self._apply_transition(self.fsm.trigger_celebration(dialogue=celebrate_line, duration=4.0))
+                        else:
+                            self._apply_transition(transition)
                 # Refresh quota shortly after an AGY turn finishes (throttled)
                 self.usage_poller.refresh_debounced(min_gap_sec=60.0)
 
@@ -729,13 +736,22 @@ class DesktopPetWindow(QWidget):
 
     def _on_pomodoro_work_started(self) -> None:
         line = self.pack.pick_event_dialogue("pomodoro_start") or "番茄钟专注时间开始！加油哦～"
+        if not self.fsm.is_in_task_mode and "homework" in self.pack.actions and self.fsm.locked_action is None:
+            t = self.fsm.set_manual_action("homework", lock=False)
+            t.dialogue = None
+            self._apply_transition(t)
         self.say(line, force=True)
 
     def _on_pomodoro_work_finished(self) -> None:
         line = self.pack.pick_event_dialogue("pomodoro_work_done") or "专注时间结束啦！起来休息一下吧～"
-        if not self.fsm.is_in_task_mode:
-            celebrate = "eat" if "eat" in self.pack.actions else "idle"
-            self._apply_transition(self.fsm.set_manual_action(celebrate, lock=False))
+        if not self.fsm.is_in_task_mode and self.fsm.locked_action is None:
+            if "thumbs_up" in self.pack.actions:
+                self._apply_transition(self.fsm.trigger_celebration(dialogue=None, duration=4.5))
+            else:
+                celebrate = "eat" if "eat" in self.pack.actions else "idle"
+                t = self.fsm.set_manual_action(celebrate, lock=False)
+                t.dialogue = None
+                self._apply_transition(t)
         self.say(line, force=True)
         self.tray_manager.notify("🍅 番茄钟专注结束", line)
 
