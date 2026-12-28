@@ -46,6 +46,9 @@ class PetSettings:
     stretch_reminder_enabled: bool = False
     stretch_reminder_min: int = 45
     agy_sync_enabled: bool = True
+    agy_usage_enabled: bool = True
+    agy_usage_interval_min: int = 5
+    agy_usage_low_threshold: int = 20
     task_api_enabled: bool = True
     task_api_port: int = 17823
     last_x: int | None = None
@@ -59,6 +62,8 @@ class PetSettings:
         self.pomodoro_work_min = max(1, min(180, int(self.pomodoro_work_min)))
         self.pomodoro_break_min = max(1, min(60, int(self.pomodoro_break_min)))
         self.stretch_reminder_min = max(5, min(240, int(self.stretch_reminder_min)))
+        self.agy_usage_interval_min = max(1, min(60, int(self.agy_usage_interval_min)))
+        self.agy_usage_low_threshold = max(0, min(50, int(self.agy_usage_low_threshold)))
         self.task_api_port = max(1024, min(65535, int(self.task_api_port)))
 
     @classmethod

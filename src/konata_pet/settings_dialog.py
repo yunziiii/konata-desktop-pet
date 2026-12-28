@@ -157,6 +157,22 @@ class SettingsDialog(QDialog):
         self.task_port_spin.setValue(settings.task_api_port)
         task_form.addRow("HTTP 监听端口：", self.task_port_spin)
 
+        self.agy_usage_chk = QCheckBox("定时查询 Antigravity 账号额度用量（调用 agy usage --json）")
+        self.agy_usage_chk.setChecked(settings.agy_usage_enabled)
+        task_form.addRow("", self.agy_usage_chk)
+
+        self.agy_usage_interval_spin = QSpinBox()
+        self.agy_usage_interval_spin.setRange(1, 60)
+        self.agy_usage_interval_spin.setSuffix(" 分钟")
+        self.agy_usage_interval_spin.setValue(settings.agy_usage_interval_min)
+        task_form.addRow("用量刷新间隔：", self.agy_usage_interval_spin)
+
+        self.agy_usage_low_spin = QSpinBox()
+        self.agy_usage_low_spin.setRange(0, 50)
+        self.agy_usage_low_spin.setSuffix("%（0 为关闭）")
+        self.agy_usage_low_spin.setValue(settings.agy_usage_low_threshold)
+        task_form.addRow("低额度气泡提醒：", self.agy_usage_low_spin)
+
         root.addWidget(task_group)
 
         # --- Pomodoro & Reminder Group ---
@@ -212,6 +228,9 @@ class SettingsDialog(QDialog):
         s.gravity_enabled = self.gravity_chk.isChecked()
         s.walk_speed_multiplier = self.speed_slider.value() / 100.0
         s.agy_sync_enabled = self.agy_sync_chk.isChecked()
+        s.agy_usage_enabled = self.agy_usage_chk.isChecked()
+        s.agy_usage_interval_min = int(self.agy_usage_interval_spin.value())
+        s.agy_usage_low_threshold = int(self.agy_usage_low_spin.value())
         s.task_api_enabled = self.task_api_chk.isChecked()
         s.task_api_port = int(self.task_port_spin.value())
         s.pomodoro_work_min = int(self.work_min_spin.value())

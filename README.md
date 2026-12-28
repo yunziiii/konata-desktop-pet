@@ -40,6 +40,9 @@
   - 支持通过 Antigravity 官方生命周期钩子（`~/.gemini/config/hooks.json` 中的 `PreInvocation` / `PostToolUse` / `Stop`）自动追踪正在运行的 AGY 并行会话数与当前操作阶段（思考规划、阅读代码、编写修改、运行命令、检索网页、调度子代理、等待回复、工具报错）；
   - 根据实时并行会话数自动切换 **0 空闲 / 1 单任务 (`task_1`) / 2 双任务 (`task_2`) / 3+ 三开满载 (`task_3`)**，并搭配可开关的 **悬浮进度浮标 (HUD)**、托盘多会话详情与大活完成提示；
   - 钩子以独立键 `"konata-pet"` 合并写入，安装前自动备份，**可与 CrossPet 等其他钩子和平共存、互不干扰**。
+- **📊 Antigravity 账号额度用量监控（官方 `agy usage --json`）**：
+  - 后台异步轮询官方 `agy usage --json`（无黑框、不卡顿、本地缓存秒显示），支持查看 **Gemini / Claude & GPT 等分组的 5 小时额度与每周额度百分比及重置倒计时**；
+  - 右键菜单直接预览实时额度、支持打开 **可视化彩色进度条面板**、系统托盘悬停显示摘要，以及 **低额度（默认 <20%）泉此方气泡 + 托盘提醒**。
 - **⚡ 通用并行任务接口（0 / 1 / 2 / 3+）**：
   - 右键菜单 **⚡ Antigravity / 并行任务** 支持一键安装/卸载 AGY 钩子、查看实时会话列表及手动切换 `0/1/2/3+`；
   - 同时保留 **本地 HTTP 接口**（默认 `http://127.0.0.1:17823/tasks`）与 **JSON 文件监听**（`~/.konata_desktop_pet/tasks.json`），兼容任意自定义脚本。
@@ -92,6 +95,9 @@ python run.py --install-agy-hook
 
 # 查看接入状态与当前活跃会话
 python run.py --agy-status
+
+# 直接在终端查看当前 Antigravity 账号额度用量
+python run.py --agy-usage
 
 # 随时安全卸载（仅移除 konata-pet 键，不影响其他钩子）
 python run.py --uninstall-agy-hook
@@ -165,6 +171,8 @@ konata-desktop-pet/
 │   ├── state_machine.py            # 自主行为、摸头、爬墙、靠边偷玩与任务状态机
 │   ├── agy_hook.py                 # 轻量级 Antigravity 生命周期钩子脚本（纯标准库）
 │   ├── agy_integration.py          # hooks.json 安全合并安装与活跃会话解析
+│   ├── agy_usage.py                # 官方 `agy usage --json` 解析、本地缓存与异步轮询
+│   ├── usage_dialog.py             # Antigravity 彩色进度条额度用量面板
 │   ├── task_monitor.py             # AGY 会话监听、tasks.json 与本地 HTTP 桥
 │   ├── task_hud.py                 # 悬浮任务进度浮标 (HUD)
 │   ├── physics.py                  # 拖拽抛投速度、重力与边缘反弹

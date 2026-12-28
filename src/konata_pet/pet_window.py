@@ -15,6 +15,7 @@ from .agy_integration import (
     is_agy_hook_installed,
     uninstall_agy_hook,
 )
+from .agy_usage import AgyUsageSnapshot, create_usage_poller
 from .bubble import SpeechBubbleWidget
 from .character_pack import (
     CharacterPack,
@@ -30,6 +31,7 @@ from .state_machine import BehaviorStateMachine, StateTransition
 from .task_hud import TaskHudWidget
 from .task_monitor import create_task_status_bridge
 from .tray_menu import PetTrayManager, build_pet_menu
+from .usage_dialog import UsageDialog
 
 
 class DesktopPetWindow(QWidget):
@@ -77,9 +79,11 @@ class DesktopPetWindow(QWidget):
         self._drag_start_offset = QPointF()
         self._last_tick_time: float = time.monotonic()
 
-        # AGY live task tracking state
+        # AGY live task & usage tracking state
         self._last_agy_count: int = 0
         self._last_agy_event_ts: float = 0.0
+        self._usage_dialog: UsageDialog | None = None
+        self._warned_low_buckets: set[str] = set()
 
         # Floating speech bubble & task progress HUD pill
         self.bubble = SpeechBubbleWidget()
@@ -111,6 +115,15 @@ class DesktopPetWindow(QWidget):
         )
         self.task_bridge.tasks_updated.connect(self._on_external_tasks_updated)
         self.task_bridge.agy_snapshot_updated.connect(self._on_agy_snapshot_updated)
+
+        # Antigravity usage / quota async poller (`agy usage --json`)
+        self.usage_poller = create_usage_poller(
+            enabled=enable_task_bridge and settings.agy_usage_enabled,
+            interval_minutes=settings.agy_usage_interval_min,
+            parent=self,
+        )
+        self.usage_poller.usage_updated.connect(self._on_agy_usage_updated)
+        self.usage_poller.refresh_state_changed.connect(self._on_usage_refresh_state_changed)
 
         # Window attributes for true per-pixel alpha transparency
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
@@ -614,8 +627,64 @@ class DesktopPetWindow(QWidget):
                         transition.dialogue = f"大工程搞定啦！[{ws}] 跑了 {steps} 步工具，辛苦咯～"
                         self.tray_manager.notify("✨ Antigravity 任务完成", transition.dialogue)
                     self._apply_transition(transition)
+                # Refresh quota shortly after an AGY turn finishes (throttled)
+                self.usage_poller.refresh_debounced(min_gap_sec=60.0)
 
         self.tray_manager.refresh_tooltip(self.pomodoro.tracker.status_text())
+
+    def _on_agy_usage_updated(self, snapshot: AgyUsageSnapshot) -> None:
+        if self._usage_dialog is not None and self._usage_dialog.isVisible():
+            self._usage_dialog.update_snapshot(snapshot)
+
+        if snapshot.is_valid and self.settings.agy_usage_low_threshold > 0:
+            threshold = self.settings.agy_usage_low_threshold
+            for grp, bucket in snapshot.all_buckets():
+                if bucket.percent < threshold:
+                    if bucket.id not in self._warned_low_buckets:
+                        self._warned_low_buckets.add(bucket.id)
+                        reset = bucket.reset_label()
+                        reset_note = f"，{reset}" if reset else ""
+                        msg = f"注意注意！{grp.short_name} {bucket.short_window_label}只剩 {bucket.percent}% 啦{reset_note}～"
+                        self.say(msg, force=True)
+                        self.tray_manager.notify("⚠ Antigravity 低额度提醒", msg)
+                else:
+                    self._warned_low_buckets.discard(bucket.id)
+
+        self.tray_manager.refresh_tooltip(self.pomodoro.tracker.status_text())
+
+    def _on_usage_refresh_state_changed(self, fetching: bool) -> None:
+        if self._usage_dialog is not None and self._usage_dialog.isVisible():
+            self._usage_dialog.set_refreshing(fetching)
+
+    def open_usage_dialog(self) -> None:
+        """Open (or raise) the modeless Antigravity quota usage dialog."""
+        if self._usage_dialog is None:
+            self._usage_dialog = UsageDialog(
+                self.usage_poller.latest_snapshot,
+                on_refresh=self.refresh_agy_usage,
+                is_fetching=self.usage_poller.is_fetching,
+                parent=None,
+            )
+        else:
+            self._usage_dialog.update_snapshot(self.usage_poller.latest_snapshot)
+            self._usage_dialog.set_refreshing(self.usage_poller.is_fetching)
+        self._usage_dialog.show()
+        self._usage_dialog.raise_()
+        self._usage_dialog.activateWindow()
+        if not self.usage_poller.latest_snapshot.is_valid:
+            self.usage_poller.refresh_async()
+
+    def refresh_agy_usage(self) -> None:
+        if not self.usage_poller.is_fetching:
+            self.usage_poller.refresh_async()
+
+    def toggle_agy_usage_auto(self) -> None:
+        self.settings.agy_usage_enabled = not self.settings.agy_usage_enabled
+        self.usage_poller.configure(
+            enabled=self.settings.agy_usage_enabled,
+            interval_minutes=self.settings.agy_usage_interval_min,
+        )
+        self._save_settings()
 
     def install_or_uninstall_agy_hook(self) -> None:
         """Toggle konata-pet hook installation inside ~/.gemini/config/hooks.json."""
@@ -814,6 +883,10 @@ class DesktopPetWindow(QWidget):
             http_enabled=new_settings.task_api_enabled,
             http_port=new_settings.task_api_port,
         )
+        self.usage_poller.configure(
+            enabled=new_settings.agy_usage_enabled,
+            interval_minutes=new_settings.agy_usage_interval_min,
+        )
 
         if not new_settings.show_bubbles:
             self.bubble.hide_immediately()
@@ -858,6 +931,8 @@ class DesktopPetWindow(QWidget):
         self.task_bridge.stop_http_server()
         self.bubble.hide_immediately()
         self.task_hud.hide_hud()
+        if self._usage_dialog is not None:
+            self._usage_dialog.close()
         self.tray_manager.tray.hide()
         QApplication.quit()
 

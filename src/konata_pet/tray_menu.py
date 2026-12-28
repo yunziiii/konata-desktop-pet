@@ -141,6 +141,39 @@ def build_pet_menu(window: "DesktopPetWindow", parent=None) -> QMenu:
             api_info.setEnabled(False)
             task_menu.addAction(api_info)
 
+    # --- Antigravity Quota / Usage Submenu ---
+    usage_menu = menu.addMenu("📊 AGY 额度用量")
+    usage_snap = window.usage_poller.latest_snapshot
+    if usage_snap.is_valid or usage_snap.error:
+        for line in usage_snap.menu_lines():
+            u_act = QAction(line, usage_menu)
+            u_act.setEnabled(False)
+            usage_menu.addAction(u_act)
+    else:
+        empty_act = QAction("⏳ 尚未获取用量（点击下方刷新）", usage_menu)
+        empty_act.setEnabled(False)
+        usage_menu.addAction(empty_act)
+
+    usage_menu.addSeparator()
+    open_usage_act = QAction("📈 打开详细用量面板...", usage_menu)
+    open_usage_act.triggered.connect(window.open_usage_dialog)
+    usage_menu.addAction(open_usage_act)
+
+    refresh_label = "⏳ 正在查询用量..." if window.usage_poller.is_fetching else "🔄 立即刷新用量"
+    refresh_act = QAction(refresh_label, usage_menu)
+    refresh_act.setEnabled(not window.usage_poller.is_fetching)
+    refresh_act.triggered.connect(window.refresh_agy_usage)
+    usage_menu.addAction(refresh_act)
+
+    auto_usage_act = QAction(
+        f"🕒 自动定时刷新（每 {window.settings.agy_usage_interval_min} 分钟）",
+        usage_menu,
+        checkable=True,
+    )
+    auto_usage_act.setChecked(window.settings.agy_usage_enabled)
+    auto_usage_act.triggered.connect(window.toggle_agy_usage_auto)
+    usage_menu.addAction(auto_usage_act)
+
     # --- Pomodoro & Reminder Submenu ---
     pomo_menu = menu.addMenu("🍅 番茄钟 / 提醒")
     status_act = QAction(f"当前状态：{pomo_tracker.status_text()}", pomo_menu)
@@ -279,6 +312,9 @@ class PetTrayManager:
             lines.extend(agy_snap.tooltip_lines())
         elif self.window.fsm.active_tasks > 0:
             lines.append(f"⚡ 并行任务：{self.window.fsm.active_tasks} 个")
+        usage_snap = self.window.usage_poller.latest_snapshot
+        if usage_snap.is_valid:
+            lines.append(f"📊 额度：{usage_snap.compact_summary()}")
         if status_text and status_text != "未开启":
             lines.append(f"🍅 番茄钟：{status_text}")
         self.tray.setToolTip("\n".join(lines))

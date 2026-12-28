@@ -13,6 +13,7 @@ from .agy_integration import (
     read_agy_snapshot,
     uninstall_agy_hook,
 )
+from .agy_usage import fetch_agy_usage_blocking
 from .character_pack import builtin_characters_dir, discover_character_packs
 from .config import PetSettings, user_characters_dir
 
@@ -60,6 +61,11 @@ def build_arg_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Show Antigravity hook installation status and currently active sessions.",
     )
+    parser.add_argument(
+        "--agy-usage",
+        action="store_true",
+        help="Query and print current Antigravity account quota usage via `agy usage --json`.",
+    )
     return parser
 
 
@@ -91,6 +97,12 @@ def main(argv: list[str] | None = None) -> int:
         for line in snap.tooltip_lines():
             print(line)
         return 0
+
+    if args.agy_usage:
+        snap = fetch_agy_usage_blocking()
+        for line in snap.menu_lines():
+            print(line)
+        return 0 if snap.is_valid else 1
 
     search_dirs = [builtin_characters_dir(), user_characters_dir()]
     if args.characters_dir is not None:
