@@ -24,7 +24,7 @@ from .character_pack import (
     discover_character_packs,
 )
 from .config import PetSettings, default_tasks_file_path, user_characters_dir
-from .physics import PetPhysics, ScreenBounds
+from .physics import DragPendulum, PetPhysics, ScreenBounds
 from .pomodoro import create_pomodoro_controller
 from .settings_dialog import SettingsDialog
 from .state_machine import BehaviorStateMachine, StateTransition
@@ -63,6 +63,7 @@ class DesktopPetWindow(QWidget):
         self.sprite_cache = SpriteFrameCache(self.pack)
         self.fsm = BehaviorStateMachine(self.pack, auto_behavior=settings.auto_behavior)
         self.physics = PetPhysics()
+        self.drag_pendulum = DragPendulum()
 
         # Position stored in floats for silky sub-pixel walking, climbing & gravity
         self._pos_x: float = 0.0
@@ -77,6 +78,7 @@ class DesktopPetWindow(QWidget):
         self._drag_offset = QPointF()
         self._collar_lerp_t: float = 1.0
         self._drag_start_offset = QPointF()
+        self._prev_drag_cursor_x: float | None = None
         self._last_tick_time: float = time.monotonic()
 
         # AGY live task & usage tracking state
@@ -156,8 +158,13 @@ class DesktopPetWindow(QWidget):
     # Geometry & Screen Helpers
     # ------------------------------------------------------------------
     @property
-    def target_height(self) -> int:
+    def base_target_height(self) -> int:
         return max(96, int(round(self.pack.default_size * self.settings.scale)))
+
+    @property
+    def target_height(self) -> int:
+        """Per-action calibrated target height so Konata keeps consistent character proportions."""
+        return max(72, int(round(self.base_target_height * self.pack.scale_for(self.fsm.current_action))))
 
     @property
     def target_size(self) -> int:
@@ -215,6 +222,20 @@ class DesktopPetWindow(QWidget):
         if anchor_feet and old_w > 0 and old_h > 0:
             bounds = self._current_bounds()
             baseline = self.current_baseline_ratio
+            if self._dragging:
+                # Keep collar / cursor anchored smoothly without snapping to taskbar when resizing into drag!
+                if size_changed:
+                    collar_x = new_w * self.pack.collar_anchor[0]
+                    collar_y = new_h * self.pack.collar_anchor[1]
+                    cursor = self.cursor().pos()
+                    self._pos_x = cursor.x() - collar_x
+                    self._pos_y = cursor.y() - collar_y
+                    self._drag_offset = QPointF(collar_x, collar_y)
+                    self._drag_start_offset = QPointF(collar_x, collar_y)
+                    self._collar_lerp_t = 1.0
+                    self._commit_position()
+                return
+
             if snap_edge == "left":
                 self._pos_x = float(bounds.left)
             elif snap_edge == "right":
@@ -301,6 +322,9 @@ class DesktopPetWindow(QWidget):
             return self.fsm.facing_right
         return not self.fsm.facing_right
 
+    def _is_directional_drag_active(self) -> bool:
+        return (self._dragging or self.physics.is_falling) and bool(self.fsm.current_spec.swing_frames)
+
     def _sync_animation(self, *, reset_frame: bool = False) -> None:
         spec = self.fsm.current_spec
         flipped = self._should_flip_horizontally()
@@ -310,15 +334,21 @@ class DesktopPetWindow(QWidget):
             flipped=flipped,
         )
         if reset_frame or self._frame_index >= max(1, len(self._current_frames)):
-            self._frame_index = 0
+            if self._is_directional_drag_active():
+                self._frame_index = self.drag_pendulum.select_frame(spec.swing_frames)
+            else:
+                self._frame_index = 0
 
-        interval = spec.frame_interval_ms
-        if self._anim_timer.interval() != interval or not self._anim_timer.isActive():
-            self._anim_timer.start(interval)
+        if self._is_directional_drag_active():
+            self._anim_timer.stop()
+        else:
+            interval = spec.frame_interval_ms
+            if self._anim_timer.interval() != interval or not self._anim_timer.isActive():
+                self._anim_timer.start(interval)
         self.update()
 
     def _advance_frame(self) -> None:
-        if not self._current_frames:
+        if not self._current_frames or self._is_directional_drag_active():
             return
         self._frame_index = (self._frame_index + 1) % len(self._current_frames)
         self.update()
@@ -332,6 +362,17 @@ class DesktopPetWindow(QWidget):
         frame = self._current_frames[self._frame_index % len(self._current_frames)]
         draw_x = (self.width() - frame.width()) // 2
         draw_y = (self.height() - frame.height()) // 2
+
+        # Add a gentle collar-pivoted tilt while swinging fast during directional drag
+        if self._is_directional_drag_active() and abs(self.drag_pendulum.angle) > 0.12:
+            pivot_x = self.width() * self.pack.collar_anchor[0]
+            pivot_y = self.height() * self.pack.collar_anchor[1]
+            # Negative angle = legs swing left (clockwise +deg in screen coords); positive = legs swing right (-deg)
+            tilt_deg = -self.drag_pendulum.angle * 7.5
+            painter.translate(pivot_x, pivot_y)
+            painter.rotate(tilt_deg)
+            painter.translate(-pivot_x, -pivot_y)
+
         painter.drawPixmap(draw_x, draw_y, frame)
 
     # ------------------------------------------------------------------
@@ -369,6 +410,7 @@ class DesktopPetWindow(QWidget):
             return
 
         if self._dragging:
+            cursor = self.cursor().pos()
             if self._collar_lerp_t < 1.0:
                 self._collar_lerp_t = min(1.0, self._collar_lerp_t + dt * 10.0)
                 collar_x = self.width() * self.pack.collar_anchor[0]
@@ -377,10 +419,19 @@ class DesktopPetWindow(QWidget):
                 cur_ox = self._drag_start_offset.x() + (collar_x - self._drag_start_offset.x()) * t
                 cur_oy = self._drag_start_offset.y() + (collar_y - self._drag_start_offset.y()) * t
                 self._drag_offset = QPointF(cur_ox, cur_oy)
-                cursor = self.cursor().pos()
                 self._pos_x = cursor.x() - self._drag_offset.x()
                 self._pos_y = cursor.y() - self._drag_offset.y()
                 self._commit_position()
+
+            # Directional drag pendulum: moving right swings legs left, moving left swings legs right!
+            drag_vx = 0.0
+            if self._prev_drag_cursor_x is not None:
+                drag_vx = (float(cursor.x()) - self._prev_drag_cursor_x) / dt
+            self._prev_drag_cursor_x = float(cursor.x())
+            if self.fsm.current_spec.swing_frames:
+                self.drag_pendulum.step(drag_vx, dt)
+                self._frame_index = self.drag_pendulum.select_frame(self.fsm.current_spec.swing_frames)
+                self.update()
             return
 
         bounds = self._current_bounds()
@@ -397,8 +448,13 @@ class DesktopPetWindow(QWidget):
             )
             self._pos_x = step.x
             self._pos_y = step.y
+            if self.fsm.current_spec.swing_frames:
+                self.drag_pendulum.step(self.physics.vx, dt)
+                self._frame_index = self.drag_pendulum.select_frame(self.fsm.current_spec.swing_frames)
+                self.update()
             self._commit_position()
             if step.landed:
+                self.drag_pendulum.reset()
                 self._apply_transition(self.fsm.on_landed(step.fall_distance))
                 self._save_position()
             return
@@ -477,6 +533,8 @@ class DesktopPetWindow(QWidget):
             self._dragging = True
             self._collar_lerp_t = 0.0
             self._drag_start_offset = self._drag_offset
+            self._prev_drag_cursor_x = float(gpos.x())
+            self.drag_pendulum.reset()
             self.setCursor(Qt.CursorShape.ClosedHandCursor)
             self._apply_transition(self.fsm.begin_drag())
 
@@ -492,6 +550,7 @@ class DesktopPetWindow(QWidget):
         was_dragging = self._dragging
         self._mouse_pressed = False
         self._dragging = False
+        self._prev_drag_cursor_x = None
         self.unsetCursor()
 
         if was_dragging:

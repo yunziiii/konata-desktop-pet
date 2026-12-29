@@ -152,3 +152,63 @@ class PetPhysics:
             )
 
         return PhysicsStepResult(x=next_x, y=next_y, landed=False, hit_wall=hit_wall)
+
+
+class DragPendulum:
+    """Damped pendulum model mapping horizontal drag velocity to directional swing pose.
+
+    `angle` is normalized in [-1.0, +1.0]:
+      - angle < 0: lower body swings LEFT  (inertia when dragging RIGHT, vx > 0)
+      - angle == 0: hanging vertically at center
+      - angle > 0: lower body swings RIGHT (inertia when dragging LEFT,  vx < 0)
+    """
+
+    def __init__(
+        self,
+        stiffness: float = 28.0,
+        damping: float = 6.2,
+        velocity_sensitivity: float = 0.0018,
+    ) -> None:
+        self.stiffness = stiffness
+        self.damping = damping
+        self.velocity_sensitivity = velocity_sensitivity
+        self.angle: float = 0.0
+        self.angular_vel: float = 0.0
+        self._smoothed_vx: float = 0.0
+
+    def reset(self) -> None:
+        self.angle = 0.0
+        self.angular_vel = 0.0
+        self._smoothed_vx = 0.0
+
+    def step(self, drag_vx: float, dt: float) -> float:
+        """Advance pendulum by dt seconds given current horizontal drag velocity (px/s)."""
+        safe_dt = max(0.001, min(0.05, dt))
+        # Smooth cursor velocity to avoid single-frame jitter
+        alpha = min(1.0, safe_dt * 18.0)
+        self._smoothed_vx += (drag_vx - self._smoothed_vx) * alpha
+
+        # Inertia target: moving right (vx > 0) drags lower body left (negative angle)
+        target_angle = max(-1.0, min(1.0, -self._smoothed_vx * self.velocity_sensitivity))
+        accel = self.stiffness * (target_angle - self.angle) - self.damping * self.angular_vel
+        self.angular_vel += accel * safe_dt
+        self.angle += self.angular_vel * safe_dt
+
+        if self.angle < -1.0:
+            self.angle = -1.0
+            self.angular_vel = max(0.0, self.angular_vel)
+        elif self.angle > 1.0:
+            self.angle = 1.0
+            self.angular_vel = min(0.0, self.angular_vel)
+        return self.angle
+
+    def select_frame(self, swing_frames: tuple[int, ...]) -> int:
+        """Map current angle in [-1.0, +1.0] to a frame index in swing_frames."""
+        if not swing_frames:
+            return 0
+        n = len(swing_frames)
+        # Normalize [-1, 1] -> [0, n - 1] with a comfortable neutral zone in center
+        pos = (self.angle + 1.0) * 0.5 * (n - 1)
+        idx = max(0, min(n - 1, int(round(pos))))
+        return swing_frames[idx]
+

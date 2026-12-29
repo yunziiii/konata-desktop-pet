@@ -58,6 +58,10 @@ class TestCharacterPack(unittest.TestCase):
         self.assertEqual(konata.action_for_task_count(3), "task_3")
         self.assertEqual(konata.action_for_task_count(7), "task_3")
         self.assertAlmostEqual(konata.baseline_for("task_3"), 0.9609375)
+        # Calibrated per-action scales keep standing idle larger than zoomed sitting sprites
+        self.assertEqual(konata.default_size, 290)
+        self.assertGreater(konata.scale_for("idle"), konata.scale_for("eat"))
+        self.assertEqual(konata.actions["drag"].swing_frames, (2, 1, 0, 5, 6))
 
     def test_auto_discovers_extra_frames_folder(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

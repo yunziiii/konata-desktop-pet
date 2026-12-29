@@ -10,7 +10,7 @@ ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT / "src") not in sys.path:
     sys.path.insert(0, str(ROOT / "src"))
 
-from konata_pet.physics import PetPhysics, ScreenBounds
+from konata_pet.physics import DragPendulum, PetPhysics, ScreenBounds
 
 
 class TestPetPhysics(unittest.TestCase):
@@ -56,6 +56,28 @@ class TestPetPhysics(unittest.TestCase):
         self.assertTrue(res.hit_wall)
         self.assertEqual(res.x, 580.0)
         self.assertLess(physics.vx, 0.0)
+
+    def test_directional_drag_pendulum_maps_left_and_right_frames(self) -> None:
+        swing_frames = (2, 1, 0, 5, 6)
+        pendulum = DragPendulum()
+
+        # Dragging right (vx > 0) swings legs left -> negative angle -> drag_03 (index 2)
+        for _ in range(25):
+            pendulum.step(drag_vx=900.0, dt=0.016)
+        self.assertLess(pendulum.angle, -0.5)
+        self.assertEqual(pendulum.select_frame(swing_frames), 2)
+
+        # Dragging left (vx < 0) swings legs right -> positive angle -> drag_07 (index 6)
+        for _ in range(40):
+            pendulum.step(drag_vx=-900.0, dt=0.016)
+        self.assertGreater(pendulum.angle, 0.5)
+        self.assertEqual(pendulum.select_frame(swing_frames), 6)
+
+        # Holding still settles smoothly back to neutral center -> drag_01 (index 0)
+        for _ in range(120):
+            pendulum.step(drag_vx=0.0, dt=0.016)
+        self.assertAlmostEqual(pendulum.angle, 0.0, places=1)
+        self.assertEqual(pendulum.select_frame(swing_frames), 0)
 
 
 if __name__ == "__main__":

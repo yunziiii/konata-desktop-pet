@@ -31,6 +31,8 @@ class ActionSpec:
     edge_mode: str = "none"  # "none", "climb", or "peek"
     climb_speed: float = 56.0
     baseline_ratio: float | None = None  # Optional per-action override
+    scale: float = 1.0  # Per-action visual proportion multiplier
+    swing_frames: tuple[int, ...] = field(default_factory=tuple)  # Ordered left-swing -> center -> right-swing frame indices
     task_level: int = 0  # 0 = normal, >=1 = maps to active task count
     frames_dir: str | None = None
     sprite_sheet: str | None = None
@@ -68,6 +70,13 @@ class CharacterPack:
         if spec and spec.baseline_ratio is not None:
             return spec.baseline_ratio
         return self.baseline_ratio
+
+    def scale_for(self, action_name: str) -> float:
+        """Return visual proportion multiplier for a given action."""
+        spec = self.actions.get(action_name)
+        if spec and spec.scale > 0:
+            return spec.scale
+        return 1.0
 
     def action_for_task_count(self, active_tasks: int) -> str | None:
         """Return the action name matching active_tasks (e.g. 1->task_1, 2->task_2, 3+->task_3)."""
@@ -159,6 +168,8 @@ class CharacterPack:
         raw_actions: dict[str, Any] = raw.get("actions", {})
         for action_name, cfg in raw_actions.items():
             baseline_override = cfg.get("baseline_ratio")
+            swing_raw = cfg.get("swing_frames")
+            swing_frames = tuple(int(i) for i in swing_raw) if isinstance(swing_raw, list) else ()
             spec = ActionSpec(
                 name=action_name,
                 label=str(cfg.get("label", action_name)),
@@ -173,6 +184,8 @@ class CharacterPack:
                 edge_mode=str(cfg.get("edge_mode", "none")),
                 climb_speed=float(cfg.get("climb_speed", 56.0)),
                 baseline_ratio=float(baseline_override) if baseline_override is not None else None,
+                scale=max(0.25, min(2.5, float(cfg.get("scale", 1.0)))),
+                swing_frames=swing_frames,
                 task_level=int(cfg.get("task_level", 0)),
                 frames_dir=cfg.get("frames_dir"),
                 sprite_sheet=cfg.get("sprite_sheet"),
